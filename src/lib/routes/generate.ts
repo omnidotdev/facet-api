@@ -1,8 +1,8 @@
 import { Elysia } from "elysia";
 
 import { getAiConfig } from "lib/config/ai.config";
+import { clientIp } from "lib/routes/clientIp";
 import {
-  clientIp,
   errorBody,
   parseGenerationRequest,
   runGeneration,

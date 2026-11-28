@@ -167,6 +167,8 @@ const ENV_KEYS = [
   "SYNAPSE_API_URL",
   "SYNAPSE_GATEWAY_SECRET",
   "MAX_PROMPT_CHARS",
+  "MAX_CODE_CHARS",
+  "MAX_IMAGE_BYTES",
   "FACET_MANAGED_ALLOWLIST",
 ] as const;
 let snapshot: Record<string, string | undefined> = {};
@@ -232,6 +234,28 @@ describe("createCritiqueRoute", () => {
   test("400 when prompt, code, or image is missing", async () => {
     const res = await makeApp()({ prompt: "x", code: "y" });
     expect(res.status).toBe(400);
+  });
+
+  test("400 with no model call when the code exceeds the cap", async () => {
+    process.env.MAX_CODE_CHARS = "10";
+    const { caller, calls } = makeCaller(VERDICT);
+    const res = await makeApp({ caller })({
+      ...OK_BODY,
+      code: "x".repeat(11),
+    });
+    expect(res.status).toBe(400);
+    expect(calls).toHaveLength(0);
+  });
+
+  test("400 with no model call when the image exceeds the cap", async () => {
+    process.env.MAX_IMAGE_BYTES = "3";
+    const { caller, calls } = makeCaller(VERDICT);
+    const res = await makeApp({ caller })({
+      ...OK_BODY,
+      image: { ...IMG, data: "AAAAAAAA" },
+    });
+    expect(res.status).toBe(400);
+    expect(calls).toHaveLength(0);
   });
 
   test("401 on the managed path without a signed-in identity", async () => {

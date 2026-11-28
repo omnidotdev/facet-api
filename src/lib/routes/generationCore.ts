@@ -70,13 +70,6 @@ export const errorBody = (reason: GenerateReason) => ({
   code: ERROR_CODES[reason],
 });
 
-/** Best-effort client IP for rate limiting. */
-export const clientIp = (request: Request): string => {
-  const forwarded = request.headers.get("x-forwarded-for");
-  if (forwarded) return forwarded.split(",")[0]!.trim();
-  return request.headers.get("x-real-ip") ?? "unknown";
-};
-
 /** Extract the first fenced code block (ts/js tagged or untagged); null if none. */
 const extractCode = (text: string): string | null => {
   const match = text.match(

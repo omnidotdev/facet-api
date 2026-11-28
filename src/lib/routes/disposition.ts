@@ -1,5 +1,6 @@
 import { Elysia } from "elysia";
 
+import { clientIp } from "lib/routes/clientIp";
 import { resolveGenerationId } from "lib/routes/telemetry";
 
 import type { RateLimiter } from "lib/cost/rateLimit";
@@ -15,8 +16,9 @@ import type { GenerationEvents } from "lib/routes/telemetry";
  * This route spends no money and stores nothing: it emits one metadata-only
  * CloudEvent correlated to the generation id, carrying the disposition and (when
  * resolvable) the user, never the prompt or the code. It is unauthenticated so a
- * BYOK user's signal is not lost, and bounded only by validation and the per-IP
- * limiter, since a spoofed disposition pollutes analytics at worst, never spend
+ * BYOK user's signal is not lost, and bounded by validation and the per-client
+ * limiter keyed on the edge's client address (never a client-set header), since
+ * a spoofed disposition pollutes analytics at worst, never spend
  */
 
 interface DispositionDeps {
@@ -48,13 +50,6 @@ const MESSAGES = {
   badInput: "Missing or invalid disposition.",
   rateLimited: "Too many requests. Please slow down and try again.",
 } as const;
-
-/** Best-effort client IP for rate limiting. */
-const clientIp = (request: Request): string => {
-  const forwarded = request.headers.get("x-forwarded-for");
-  if (forwarded) return forwarded.split(",")[0]!.trim();
-  return request.headers.get("x-real-ip") ?? "unknown";
-};
 
 const logFailure = (reason: string): void => {
   // biome-ignore lint/suspicious/noConsole: server-side failure log, no secrets
