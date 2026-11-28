@@ -2,6 +2,7 @@ import { Elysia } from "elysia";
 
 import { fetchImport as defaultFetchImport } from "lib/import/fetchImport";
 import { ImportError } from "lib/import/ssrf";
+import { clientIp } from "lib/routes/clientIp";
 
 import type { RateLimiter } from "lib/cost/rateLimit";
 import type { ImportResult } from "lib/import/fetchImport";
@@ -35,13 +36,6 @@ const MESSAGES = {
 interface ImportBody {
   url?: unknown;
 }
-
-/** Best-effort client IP from the usual proxy headers. */
-const clientIp = (request: Request): string => {
-  const forwarded = request.headers.get("x-forwarded-for");
-  if (forwarded) return forwarded.split(",")[0]!.trim();
-  return request.headers.get("x-real-ip") ?? "unknown";
-};
 
 const logFailure = (reason: string): void => {
   // biome-ignore lint/suspicious/noConsole: server-side failure log, no secrets

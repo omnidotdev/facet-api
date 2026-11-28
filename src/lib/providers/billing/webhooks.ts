@@ -48,38 +48,33 @@ const verifySignature = (
  * Receives entitlement change events from the billing service.
  *
  * This handler:
- * 1. Verifies HMAC-SHA256 signature
- * 2. Invalidates local billing cache
+ * 1. Refuses every request when no signing secret is configured (fail closed)
+ * 2. Verifies the HMAC-SHA256 signature
+ * 3. Invalidates local billing cache
  */
 const billingWebhook = new Elysia().post(
   "/billing",
   async ({ request, headers, set }) => {
     const signature = headers["x-billing-signature"];
 
+    // Without a secret no sender can be authenticated, so nothing is accepted
     if (!BILLING_WEBHOOK_SECRET) {
-      console.warn(
-        "BILLING_WEBHOOK_SECRET not set - skipping signature verification",
-      );
+      console.warn("BILLING_WEBHOOK_SECRET not set, billing webhook refused");
+      set.status = 503;
+      return { error: "Service Unavailable" };
+    }
+
+    if (!signature) {
+      set.status = 401;
+      return { error: "Missing signature" };
     }
 
     try {
       const rawBody = await request.text();
 
-      // Verify signature if secret is configured
-      if (BILLING_WEBHOOK_SECRET && signature) {
-        const isValid = verifySignature(
-          rawBody,
-          signature,
-          BILLING_WEBHOOK_SECRET,
-        );
-
-        if (!isValid) {
-          set.status = 401;
-          return { error: "Invalid signature" };
-        }
-      } else if (BILLING_WEBHOOK_SECRET && !signature) {
+      if (!verifySignature(rawBody, signature, BILLING_WEBHOOK_SECRET)) {
         set.status = 401;
-        return { error: "Missing signature" };
+        return { error: "Invalid signature" };
       }
 
       const body = JSON.parse(rawBody) as BillingWebhookPayload;

@@ -854,7 +854,7 @@ describe("POST /generate", () => {
   test("returns 429 when the per-IP rate limit is exceeded", async () => {
     const rateLimiter = createRateLimiter({ windowMs: 60_000, max: 1 });
     const request = makeApp({ rateLimiter });
-    const headers = { "x-forwarded-for": "9.9.9.9" };
+    const headers = { "cf-connecting-ip": "9.9.9.9" };
 
     expect((await request({ prompt: "a cube" }, headers)).status).toBe(200);
     expect((await request({ prompt: "a cube" }, headers)).status).toBe(429);

@@ -1,6 +1,7 @@
 import { Elysia } from "elysia";
 
 import { getAiConfig } from "lib/config/ai.config";
+import { clientIp } from "lib/routes/clientIp";
 import { ERROR_CODES } from "lib/routes/errorCodes";
 import {
   classifyUpstreamFailure,
@@ -101,12 +102,8 @@ const ALLOWED_MEDIA = new Set([
   "image/gif",
 ]);
 
-/** Best-effort client IP for rate limiting. */
-const clientIp = (request: Request): string => {
-  const forwarded = request.headers.get("x-forwarded-for");
-  if (forwarded) return forwarded.split(",")[0]!.trim();
-  return request.headers.get("x-real-ip") ?? "unknown";
-};
+/** Length of the base64 encoding of `bytes` bytes (padded) */
+const base64Length = (bytes: number): number => Math.ceil(bytes / 3) * 4;
 
 const logFailure = (reason: string): void => {
   // biome-ignore lint/suspicious/noConsole: server-side failure log, no secrets
@@ -171,7 +168,9 @@ export const createCritiqueRoute = (deps: CritiqueDeps) =>
       prompt.trim().length === 0 ||
       prompt.length > cfg.maxPromptChars ||
       code.trim().length === 0 ||
+      code.length > cfg.maxCodeChars ||
       imgData.length === 0 ||
+      imgData.length > base64Length(cfg.maxImageBytes) ||
       !ALLOWED_MEDIA.has(mediaType)
     ) {
       set.status = 400;

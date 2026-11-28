@@ -31,3 +31,25 @@ describe("createRateLimiter", () => {
     expect(limiter.allow("1.1.1.1", 0)).toBe(true);
   });
 });
+
+describe("createRateLimiter memory bounds", () => {
+  test("sweeps keys whose hits have aged out of the window", () => {
+    const limiter = createRateLimiter({ windowMs: 1000, max: 5 });
+    for (let i = 0; i < 100; i++) limiter.allow(`10.0.0.${i}`, 0);
+    expect(limiter.size()).toBe(100);
+    // the next request after a full window sweeps every stale key
+    limiter.allow("1.1.1.1", 2000);
+    expect(limiter.size()).toBe(1);
+  });
+
+  test("never holds more than maxKeys clients", () => {
+    const limiter = createRateLimiter({
+      windowMs: 60_000,
+      max: 5,
+      maxKeys: 10,
+    });
+    for (let i = 0; i < 1000; i++)
+      limiter.allow(`10.0.${i >> 8}.${i & 255}`, i);
+    expect(limiter.size()).toBeLessThanOrEqual(10);
+  });
+});

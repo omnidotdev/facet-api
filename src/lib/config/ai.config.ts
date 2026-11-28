@@ -107,6 +107,12 @@ interface AiConfig {
    */
   maxCodeChars: number;
   /**
+   * Maximum decoded size in bytes of the render a critique sends, so an
+   * oversized image cannot run up a huge vision input bill. The studio's
+   * capture is a 768px PNG, well under the 2 MB default
+   */
+  maxImageBytes: number;
+  /**
    * Maximum output tokens requested from the model. Current models think by
    * default and their hidden thinking counts toward this ceiling, so it must
    * leave room for thinking plus the code (2048 cut real parts off mid-code).
@@ -179,6 +185,7 @@ export const getAiConfig = (): AiConfig => {
     managedEnabled: Boolean(synapseApiUrl && synapseGatewaySecret),
     maxPromptChars: toInt(env.MAX_PROMPT_CHARS, 2000),
     maxCodeChars: toInt(env.MAX_CODE_CHARS, 100_000),
+    maxImageBytes: toInt(env.MAX_IMAGE_BYTES, 2_000_000),
     maxOutputTokens: toInt(env.MAX_OUTPUT_TOKENS, 8192),
     requestTimeoutMs: toInt(env.AI_REQUEST_TIMEOUT_MS, 90_000),
     maxRepairAttempts: toInt(env.MAX_REPAIR_ATTEMPTS, 2),
