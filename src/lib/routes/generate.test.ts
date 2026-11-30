@@ -167,6 +167,8 @@ const makeCaller = (
     return {
       text,
       usage: { inputTokens: 100, outputTokens, costCents },
+      stopReason: "end_turn",
+      chargeIds: [],
     };
   }) as Caller;
   return { caller, calls };
@@ -903,6 +905,8 @@ describe("POST /generate", () => {
       return {
         text: FENCED,
         usage: { inputTokens: 100, outputTokens: 50, costCents: 1.4 },
+        stopReason: "end_turn",
+        chargeIds: [],
       };
     }) as Caller;
     const request = makeApp({ caller });
@@ -935,6 +939,8 @@ describe("POST /generate", () => {
         return {
           text: FENCED,
           usage: { inputTokens: 100, outputTokens: 50, costCents: 1.4 },
+          stopReason: "end_turn",
+          chargeIds: [],
         };
       }) as Caller;
       return { seen, caller };

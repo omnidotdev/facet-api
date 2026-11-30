@@ -1,3 +1,4 @@
+import { refundReturnedAnswer } from "lib/billing/answerRefunds";
 import { ERROR_CODES } from "lib/routes/errorCodes";
 import { GENERATE_MESSAGES, runGeneration } from "lib/routes/generationCore";
 import { provisionManagedKey } from "lib/routes/managedAccess";
@@ -20,15 +21,18 @@ import type { ManagedKeyProvisioner } from "lib/synapse/provisioner";
  * Each instance claims queued jobs (replica-safe, see the store) and runs at
  * most `concurrency` at once, doing exactly what the synchronous `/generate`
  * route does through the shared core: provision the user's product-scoped key
- * (never stored with the job), make ONE Synapse call billed by the gateway,
- * extract the code, record non-paying spend, emit telemetry, and capture a
+ * (never stored with the job), call Synapse (billed by the gateway, asking
+ * once more for an unusable answer), extract the code, record non-paying
+ * spend, refund what the user cannot use, emit telemetry, and capture a
  * consented sample. The result or a user-safe failure is written to the job.
  *
  * A job is never retried automatically: the Synapse call may already have been
- * billed. While a job runs its row carries a heartbeat; a job whose process
+ * billed. A result that finishes after its job was interrupted is refunded,
+ * since nobody can receive it. While a job runs its row carries a heartbeat; a job whose process
  * died (a crash, a redeploy) stops beating and the periodic sweep fails it as
  * `interrupted`, and a graceful shutdown fails its own in-flight jobs at once.
- * The sweep also deletes expired jobs (the 24 hour retention)
+ * The sweep also deletes expired jobs (the 24 hour retention) and expired
+ * answer charges
  */
 
 export interface GenerationWorkerDeps extends GenerationCoreDeps {
@@ -183,6 +187,21 @@ export const createGenerationWorker = (
       if (!recorded) {
         // dismissed or interrupted while running: the result is dropped
         log(`job ${job.id} finished after it was dismissed or interrupted`);
+        // a dismissed job is gone (the user stopped it, so its charge
+        // stands); an interrupted one is still listed as failed, so its
+        // answer never reached the user and is refunded
+        if (outcome.ok && (await deps.store.getForUser(job.userId, job.id))) {
+          await refundReturnedAnswer(
+            deps,
+            {
+              generationId: job.generationId,
+              workspaceId: job.workspaceId,
+              code: outcome.code,
+            },
+            "generation_failed",
+            log,
+          );
+        }
       }
     } catch (err) {
       // an unexpected error (e.g. the database), never a retry: record a
@@ -226,6 +245,8 @@ export const createGenerationWorker = (
         log(`interrupted ${interrupted} job(s) whose worker stopped`);
       }
       await deps.store.purgeExpired(now);
+      // the answer charges kept for refunds expire too
+      await deps.charges?.purgeExpired(now);
     } catch (err) {
       logThrottled(`job sweep failed: ${errorText(err)}`);
     }

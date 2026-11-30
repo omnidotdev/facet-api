@@ -1,5 +1,6 @@
 import { Elysia } from "elysia";
 
+import { chargedCall } from "lib/billing/generationRefunds";
 import { getAiConfig } from "lib/config/ai.config";
 import { clientIp } from "lib/routes/clientIp";
 import { ERROR_CODES } from "lib/routes/errorCodes";
@@ -10,6 +11,10 @@ import {
 } from "lib/routes/managedAccess";
 import { resolveGenerationId } from "lib/routes/telemetry";
 
+import type {
+  ChargedCall,
+  GenerationRefunds,
+} from "lib/billing/generationRefunds";
 import type { RateLimiter } from "lib/cost/rateLimit";
 import type { ErrorReason } from "lib/routes/errorCodes";
 import type { ManagedDeps } from "lib/routes/managedAccess";
@@ -42,7 +47,19 @@ interface CritiqueDeps extends ManagedDeps {
    * a failure never affects the response
    */
   events?: GenerationEvents;
+  /**
+   * Refunds a managed verdict that could not be read, within the workspace's
+   * daily refund budget. Absent turns refunds off
+   */
+  refunds?: GenerationRefunds;
 }
+
+/** Model calls per critique: the first verdict, and one more when it cannot be read */
+const MAX_VERDICT_ATTEMPTS = 2;
+
+/** What to tell the model when asking again after a verdict that could not be read */
+const VERDICT_RETRY_NOTE =
+  "Your previous answer was not a usable JSON verdict. Reply with exactly one JSON object in the format above and nothing else.";
 
 interface CritiqueImage {
   /** Base64 (no data: prefix) of a PNG/JPEG/WebP render of the result. */
@@ -219,45 +236,82 @@ export const createCritiqueRoute = (deps: CritiqueDeps) =>
       },
     ];
 
-    // 5. call the (multimodal) model; never let provider detail reach the client
-    let result: Awaited<ReturnType<typeof callSynapse>>;
-    try {
-      result = await deps.callSynapse({
-        system: CRITIQUE_SYSTEM,
-        messages: [{ role: "user", content }],
-        maxTokens: cfg.maxOutputTokens,
-        apiKey,
-      });
-    } catch (err) {
-      logFailure(err instanceof Error ? err.message : "unknown upstream error");
-      // BYOK failures stay generic; a managed refusal maps the gateway status
-      const failure = grant
-        ? classifyUpstreamFailure(err)
-        : { status: 502, reason: "failed" as const };
-      set.status = failure.status;
-      return errorBody(failure.reason);
-    }
-
-    // 6. record non-paying real spend against the breaker (never a paying
-    // customer's) - mirrors generate
-    if (grant) {
-      await recordFreeSpend(
-        deps.breaker,
-        grant,
-        result.usage.costCents,
-        logFailure,
+    // 5. call the (multimodal) model, asking once more for a verdict that
+    // cannot be read; never let provider detail reach the client. Every
+    // completed call whose verdict could not be read is noted with whether its
+    // charge stands (a refusal or a cut-off follows from the request)
+    const unread: { call: ChargedCall; stands: boolean }[] = [];
+    const refund = async (reason: "generation_failed" | "answer_retried") => {
+      const owed = unread.filter((entry) => !entry.stands);
+      if (!grant || !deps.refunds || owed.length === 0) return;
+      await deps.refunds.refund(
+        grant.workspaceId,
+        owed.map((entry) => entry.call),
+        reason,
       );
+    };
+
+    let result: Awaited<ReturnType<typeof callSynapse>> | null = null;
+    let critique: Critique | null = null;
+    for (let attempt = 1; attempt <= MAX_VERDICT_ATTEMPTS; attempt++) {
+      const note: SynapseContentBlock[] =
+        attempt > 1 ? [{ type: "text", text: VERDICT_RETRY_NOTE }] : [];
+      try {
+        result = await deps.callSynapse({
+          system: CRITIQUE_SYSTEM,
+          messages: [{ role: "user", content: [...content, ...note] }],
+          maxTokens: cfg.maxOutputTokens,
+          apiKey,
+        });
+      } catch (err) {
+        logFailure(
+          err instanceof Error ? err.message : "unknown upstream error",
+        );
+        // an unreadable first verdict is refunded when asking again fails
+        await refund("generation_failed");
+        const failure = grant
+          ? classifyUpstreamFailure(err)
+          : { status: 502, reason: "failed" as const };
+        set.status = failure.status;
+        return errorBody(failure.reason);
+      }
+
+      if (grant) {
+        await recordFreeSpend(
+          deps.breaker,
+          grant,
+          result.usage.costCents,
+          logFailure,
+        );
+      }
+
+      critique = parseCritique(result.text);
+      if (critique) break;
+
+      const refused = result.stopReason === "refusal";
+      logFailure(
+        refused
+          ? "critic declined the request"
+          : "critic returned no usable verdict",
+      );
+      unread.push({
+        call: chargedCall(result),
+        stands: refused || result.stopReason === "max_tokens",
+      });
+      // a refusal is not asked again
+      if (refused) break;
     }
 
-    const critique = parseCritique(result.text);
-    if (!critique) {
+    if (!critique || !result) {
+      // a verdict that never came is refunded, unless the request caused it
+      await refund("generation_failed");
       set.status = 422;
       return errorBody("failed");
     }
 
-    // emit the verdict for fleet analytics (fire-and-forget: never blocks or
-    // fails the response). The verdict and usage metadata only, correlated to
-    // the generation chain; no prompt, no code, no render, no credits
+    // a verdict discarded for the retry is refunded
+    await refund("answer_retried");
+
     const userId = grant?.userId;
     void deps.events
       ?.emit({

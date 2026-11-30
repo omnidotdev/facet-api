@@ -56,6 +56,17 @@ interface SynapseUsage {
 interface SynapseResult {
   text: string;
   usage: SynapseUsage;
+  /**
+   * Why generation stopped (`end_turn`, `max_tokens`, `refusal`, ...), or
+   * null when the gateway did not report it
+   */
+  stopReason: string | null;
+  /**
+   * The gateway's charges for this call, empty when nothing was charged
+   * (BYOK, a zero cost, or a settlement that failed). A managed answer that
+   * cannot be used is refunded by these ids
+   */
+  chargeIds: string[];
 }
 
 export interface SynapseClientOptions {
@@ -123,6 +134,8 @@ const callOnce = async (
       outputTokens: result.usage.outputTokens,
       costCents,
     },
+    stopReason: result.stopReason,
+    chargeIds: result.chargeIds,
   };
 };
 

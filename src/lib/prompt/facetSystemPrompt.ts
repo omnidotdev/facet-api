@@ -482,3 +482,33 @@ export const buildRefineMessages = (
     content: `A render of that model did not fully match the request. ${suggestion}\n\nImprove the model accordingly and reply with a single corrected fenced ts code block, no prose.`,
   },
 ];
+
+/**
+ * What to tell the model when asking again after an answer with no usable
+ * code: none at all (a blank or prose-only reply), or code cut off at the
+ * output limit. Appended to the last user turn, since the answer has no code
+ * worth showing back
+ */
+export const retryNote = (problem: "noCode" | "truncated"): string =>
+  problem === "truncated"
+    ? "Your previous answer was cut off before its code finished, so none of it could be used. Keep your reasoning brief and write a simpler, more compact model. Reply with exactly one fenced ts code block, no prose."
+    : "Your previous answer had no code, so it could not be used. Reply with the complete model as exactly one fenced ts code block, no prose.";
+
+/**
+ * Build the turns for asking again after code that could not be used: code
+ * that does not parse or never returns a shape (with what is wrong), or code
+ * identical to the model it was asked to change
+ */
+export const buildRetryMessages = (
+  code: string,
+  problem: { error: string } | "unchanged",
+): PromptMessage[] => [
+  { role: "assistant", content: `\`\`\`ts\n${code}\n\`\`\`` },
+  {
+    role: "user",
+    content:
+      problem === "unchanged"
+        ? "That code is identical to the code you were given, so it changes nothing. Make the change that was asked for and reply with the complete model as a single fenced ts code block, no prose."
+        : `That code could not be run:\n\n${problem.error}\n\nFix the problem and reply with a single corrected fenced ts code block, no prose.`,
+  },
+];

@@ -1,5 +1,6 @@
 import { Elysia } from "elysia";
 
+import { refundReturnedAnswer } from "lib/billing/answerRefunds";
 import { getAiConfig } from "lib/config/ai.config";
 import { clientIp } from "lib/routes/clientIp";
 import {
@@ -8,6 +9,7 @@ import {
   runGeneration,
 } from "lib/routes/generationCore";
 import { resolveManagedAccess } from "lib/routes/managedAccess";
+import { resolveGenerationId } from "lib/routes/telemetry";
 
 import type { RateLimiter } from "lib/cost/rateLimit";
 import type {
@@ -60,52 +62,101 @@ const logFailure = (reason: string): void => {
 };
 
 export const createGenerateRoute = (deps: GenerateDeps) =>
-  new Elysia().post("/generate", async ({ body, request, set }) => {
-    const cfg = getAiConfig();
-    const input = (body ?? {}) as GenerationBody;
+  new Elysia()
+    .post("/generate", async ({ body, request, set }) => {
+      const cfg = getAiConfig();
+      const input = (body ?? {}) as GenerationBody;
 
-    // 1. validate the prompt
-    const parsed = parseGenerationRequest(input);
-    if (!parsed) {
-      set.status = 400;
-      return errorBody("badPrompt");
-    }
-
-    // 2. per-IP rate limit
-    if (!deps.rateLimiter.allow(clientIp(request))) {
-      set.status = 429;
-      return errorBody("rateLimited");
-    }
-
-    // 3. per-request repair-attempt ceiling
-    if (parsed.attempt > cfg.maxRepairAttempts) {
-      set.status = 429;
-      return errorBody("repairLimited");
-    }
-
-    // 4. managed-path gating and the product-scoped key (BYOK bypasses every
-    // managed check)
-    let auth: GenerationAuth;
-    if (typeof input.byokKey === "string" && input.byokKey.length > 0) {
-      auth = { byokKey: input.byokKey };
-    } else {
-      const access = await resolveManagedAccess(deps, request, logFailure);
-      if (!access.ok) {
-        set.status = access.status;
-        return errorBody(access.reason);
+      // 1. validate the prompt
+      const parsed = parseGenerationRequest(input);
+      if (!parsed) {
+        set.status = 400;
+        return errorBody("badPrompt");
       }
-      auth = { grant: access };
-    }
 
-    // 5. the generation itself: one Synapse call, spend, code, telemetry, and
-    // a consented sample (shared with the background job worker)
-    const outcome = await runGeneration(deps, parsed, auth, logFailure);
-    if (!outcome.ok) {
-      set.status = outcome.status;
-      return errorBody(outcome.reason);
-    }
+      // 2. per-IP rate limit
+      if (!deps.rateLimiter.allow(clientIp(request))) {
+        set.status = 429;
+        return errorBody("rateLimited");
+      }
 
-    // the client echoes generationId on a refine/repair re-entry and on the
-    // disposition report, so the whole loop correlates in telemetry
-    return { code: outcome.code, generationId: parsed.generationId };
-  });
+      // 3. per-request repair-attempt ceiling
+      if (parsed.attempt > cfg.maxRepairAttempts) {
+        set.status = 429;
+        return errorBody("repairLimited");
+      }
+
+      // 4. managed-path gating and the product-scoped key (BYOK bypasses every
+      // managed check)
+      let auth: GenerationAuth;
+      if (typeof input.byokKey === "string" && input.byokKey.length > 0) {
+        auth = { byokKey: input.byokKey };
+      } else {
+        const access = await resolveManagedAccess(deps, request, logFailure);
+        if (!access.ok) {
+          set.status = access.status;
+          return errorBody(access.reason);
+        }
+        auth = { grant: access };
+      }
+
+      // 5. the generation itself: one Synapse call, spend, code, telemetry, and
+      // a consented sample (shared with the background job worker)
+      const outcome = await runGeneration(deps, parsed, auth, logFailure);
+      if (!outcome.ok) {
+        set.status = outcome.status;
+        return errorBody(outcome.reason);
+      }
+
+      // the client echoes generationId on a refine/repair re-entry and on the
+      // disposition report, so the whole loop correlates in telemetry
+      return { code: outcome.code, generationId: parsed.generationId };
+    })
+    /**
+     * POST /generate/failed - the app reports that the last code a generation
+     * returned still does not run after every repair (the kernel runs code in
+     * the browser, out of the server's sight). That answer is refunded, within
+     * the workspace's daily refund budget, when this workspace was really given
+     * it in that generation and it was not refunded before. Signed-in only (a
+     * BYOK call is billed to the caller's own key); answers the same either
+     * way, so it says nothing about other generations
+     */
+    .post("/generate/failed", async ({ body, request, set }) => {
+      const cfg = getAiConfig();
+      const input = (body ?? {}) as { generationId?: unknown; code?: unknown };
+      const { code } = input;
+      if (
+        typeof input.generationId !== "string" ||
+        input.generationId.length === 0 ||
+        typeof code !== "string" ||
+        code.trim().length === 0 ||
+        code.length > cfg.maxCodeChars
+      ) {
+        set.status = 400;
+        return errorBody("badReport");
+      }
+
+      if (!deps.rateLimiter.allow(clientIp(request))) {
+        set.status = 429;
+        return errorBody("rateLimited");
+      }
+
+      const identity = await deps.authenticate(request);
+      if (!identity) {
+        set.status = 401;
+        return errorBody("unauthorized");
+      }
+      if (identity.personalWorkspace) {
+        await refundReturnedAnswer(
+          deps,
+          {
+            generationId: resolveGenerationId(input.generationId),
+            workspaceId: identity.personalWorkspace.id,
+            code,
+          },
+          "generation_failed",
+          logFailure,
+        );
+      }
+      return { ok: true };
+    });

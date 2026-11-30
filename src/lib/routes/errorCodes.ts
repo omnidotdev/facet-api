@@ -7,6 +7,7 @@
 export const ERROR_CODES = {
   badInput: "bad_input",
   badPrompt: "bad_prompt",
+  badReport: "bad_input",
   rateLimited: "rate_limited",
   repairLimited: "repair_limited",
   tooManyJobs: "too_many_jobs",
@@ -21,6 +22,7 @@ export const ERROR_CODES = {
   unavailable: "unavailable",
   interrupted: "interrupted",
   noCode: "no_code",
+  unchanged: "unchanged",
   truncated: "truncated",
   failed: "failed",
 } as const;

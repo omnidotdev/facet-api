@@ -12,6 +12,7 @@ import { createCritiqueRoute } from "./critique";
 
 import type { SpendBreaker } from "@omnidotdev/providers";
 import type { WorkspaceFunding } from "lib/billing/facetBilling";
+import type { GenerationRefunds } from "lib/billing/generationRefunds";
 import type { RateLimiter } from "lib/cost/rateLimit";
 import type { ManagedKeyProvisioner } from "lib/synapse/provisioner";
 
@@ -59,6 +60,7 @@ interface Overrides {
   funding?: WorkspaceFunding | Error;
   /** Records each workspace id funding is resolved for */
   fundingCalls?: string[];
+  refunds?: GenerationRefunds;
 }
 
 /** A free-tier workspace that has bought credits (the default managed user) */
@@ -116,7 +118,12 @@ const makeCaller = (text: string, costCents = 1.4) => {
     messages: { content: unknown }[];
   }) => {
     calls.push({ apiKey: input.apiKey, content: input.messages[0]?.content });
-    return { text, usage: { inputTokens: 100, outputTokens: 50, costCents } };
+    return {
+      text,
+      usage: { inputTokens: 100, outputTokens: 50, costCents },
+      stopReason: "end_turn",
+      chargeIds: [],
+    };
   }) as Caller;
   return { caller, calls };
 };
@@ -134,6 +141,7 @@ const makeApp = (overrides: Overrides = {}) => {
         overrides.authenticate ??
         makeAuthenticator({ userId: "user-1" }).authenticate,
       events: overrides.events,
+      refunds: overrides.refunds,
       provisioner: overrides.provisioner ?? makeProvisioner().provisioner,
       resolveTier: async (workspaceId) => {
         overrides.tierCalls?.push(workspaceId);
@@ -479,5 +487,82 @@ describe("createCritiqueRoute", () => {
     expect(res.status).toBe(422);
     await Promise.resolve();
     expect(emitted).toHaveLength(0);
+  });
+
+  describe("a verdict that cannot be read", () => {
+    /** A caller that gives each answer in turn, charging each call `c<n>` */
+    const scripted = (answers: { text: string; stopReason?: string }[]) => {
+      const seen: unknown[] = [];
+      const caller = (async (input: { messages: { content: unknown }[] }) => {
+        seen.push(input.messages[0]?.content);
+        const next = answers[Math.min(seen.length, answers.length) - 1]!;
+        return {
+          text: next.text,
+          usage: { inputTokens: 100, outputTokens: 50, costCents: 1.4 },
+          stopReason: next.stopReason ?? "end_turn",
+          chargeIds: [`c${seen.length}`],
+        };
+      }) as Caller;
+      return { caller, seen };
+    };
+    const makeRefunds = () => {
+      const refunded: { calls: unknown[]; reason: string }[] = [];
+      const refunds: GenerationRefunds = {
+        async refund(_workspaceId, calls, reason) {
+          refunded.push({ calls, reason });
+          return true;
+        },
+      };
+      return { refunds, refunded };
+    };
+
+    test("is asked for once more, and the discarded call is refunded", async () => {
+      const { caller, seen } = scripted([{ text: "" }, { text: VERDICT }]);
+      const { refunds, refunded } = makeRefunds();
+      const res = await makeApp({ caller, refunds })(OK_BODY);
+
+      expect(res.status).toBe(200);
+      expect((await res.json()).score).toBe(0.3);
+      expect(seen).toHaveLength(2);
+      expect(JSON.stringify(seen[1])).toContain("not a usable JSON verdict");
+      expect(refunded).toEqual([
+        {
+          calls: [{ chargeIds: ["c1"], realCents: 2 }],
+          reason: "answer_retried",
+        },
+      ]);
+    });
+
+    test("fails clearly when the retry cannot be read either, refunding both calls", async () => {
+      const { caller } = scripted([{ text: "x" }]);
+      const { refunds, refunded } = makeRefunds();
+      const res = await makeApp({ caller, refunds })(OK_BODY);
+
+      expect(res.status).toBe(422);
+      expect((await res.json()).error).toBe(
+        "AI critique failed. Please try again.",
+      );
+      expect(refunded).toEqual([
+        {
+          calls: [
+            { chargeIds: ["c1"], realCents: 2 },
+            { chargeIds: ["c2"], realCents: 2 },
+          ],
+          reason: "generation_failed",
+        },
+      ]);
+    });
+
+    test("a refusal is not asked again and keeps its charge", async () => {
+      const { caller, seen } = scripted([
+        { text: "I can't help.", stopReason: "refusal" },
+      ]);
+      const { refunds, refunded } = makeRefunds();
+      const res = await makeApp({ caller, refunds })(OK_BODY);
+
+      expect(res.status).toBe(422);
+      expect(seen).toHaveLength(1);
+      expect(refunded).toHaveLength(0);
+    });
   });
 });
