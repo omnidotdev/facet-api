@@ -80,6 +80,15 @@ describe("createTierResolver", () => {
     expect(await resolve(WORKSPACE)).toBe("free");
   });
 
+  test("a non-string JSON tier value resolves to free, never paid", async () => {
+    for (const value of [1, 0, true, false, "  "]) {
+      const resolve = createTierResolver({
+        checkEntitlement: async () => value,
+      });
+      expect(await resolve(WORKSPACE)).toBe("free");
+    }
+  });
+
   test("an Aether failure degrades to free, never paid", async () => {
     const resolve = createTierResolver({
       checkEntitlement: async () => {
