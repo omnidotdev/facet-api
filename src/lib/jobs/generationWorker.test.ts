@@ -25,6 +25,8 @@ const makeCaller = (text = FENCED, outputTokens = 50) => {
     return {
       text,
       usage: { inputTokens: 100, outputTokens, costCents: 1.4 },
+      stopReason: "end_turn",
+      chargeIds: [],
     };
   }) as Caller;
   return { caller, calls };
@@ -40,6 +42,8 @@ const makeGatedCaller = () => {
     return {
       text: FENCED,
       usage: { inputTokens: 1, outputTokens: 1, costCents: 0 },
+      stopReason: "end_turn",
+      chargeIds: [],
     };
   }) as Caller;
   return {
@@ -393,6 +397,79 @@ describe("generation worker", () => {
     await worker.idle();
 
     expect(rows).toHaveLength(0);
+  });
+
+  describe("refunds", () => {
+    /** Charge and refund fakes that record what the worker asks for */
+    const refundFakes = () => {
+      const recorded: { generationId: string; code: string }[] = [];
+      const released: string[] = [];
+      const refunded: { workspaceId: string; reason: string }[] = [];
+      const charges = {
+        async record(answer: { generationId: string; code: string }) {
+          recorded.push(answer);
+        },
+        async release(generationId: string) {
+          released.push(generationId);
+          return { chargeIds: ["c1"], realCents: 2 };
+        },
+        async purgeExpired() {
+          return 0;
+        },
+      };
+      const refunds = {
+        async refund(workspaceId: string, _calls: unknown[], reason: string) {
+          refunded.push({ workspaceId, reason });
+          return true;
+        },
+      };
+      return { charges, refunds, recorded, released, refunded };
+    };
+
+    test("a job's answer is noted for a later refund, and a usable one is not refunded", async () => {
+      const fakes = refundFakes();
+      const { store, worker } = setup(fakes);
+      await store.enqueue(newJob(), 3);
+      await worker.tick();
+      await worker.idle();
+
+      expect(fakes.recorded).toMatchObject([
+        { generationId: "gen-1", code: CODE },
+      ]);
+      expect(fakes.refunded).toHaveLength(0);
+    });
+
+    test("a result that lands after its job was interrupted is refunded", async () => {
+      const gated = makeGatedCaller();
+      const fakes = refundFakes();
+      const { store, worker } = setup({ callSynapse: gated.caller, ...fakes });
+      await store.enqueue(newJob(), 3);
+      await worker.tick();
+      await Bun.sleep(5);
+
+      await worker.stop();
+      gated.releaseAll();
+      await worker.idle();
+
+      expect(fakes.refunded).toEqual([
+        { workspaceId: "ws-user-1", reason: "generation_failed" },
+      ]);
+    });
+
+    test("a job the user dismissed keeps its charge", async () => {
+      const gated = makeGatedCaller();
+      const fakes = refundFakes();
+      const { store, worker } = setup({ callSynapse: gated.caller, ...fakes });
+      const queued = await store.enqueue(newJob(), 3);
+      await worker.tick();
+      await Bun.sleep(5);
+
+      await store.dismiss("user-1", queued.ok ? queued.job.id : "");
+      gated.releaseAll();
+      await worker.idle();
+
+      expect(fakes.refunded).toHaveLength(0);
+    });
   });
 
   describe("restarts and retention", () => {

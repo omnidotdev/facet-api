@@ -19,6 +19,9 @@ import {
   createFundingResolver,
   createTierResolver,
 } from "lib/billing/facetBilling";
+import { createGenerationChargeStore } from "lib/billing/generationChargeStore";
+import { createGenerationRefunds } from "lib/billing/generationRefunds";
+import { createDbRefundBudget } from "lib/billing/refundBudget";
 import { getAiConfig } from "lib/config/ai.config";
 import appConfig from "lib/config/app.config";
 import {
@@ -129,6 +132,20 @@ const resolveCardOffer = createCardOfferResolver({ baseUrl: BILLING_BASE_URL });
 // fire-and-forget capture simply errors and is swallowed, never blocking a
 // generation
 const sampleStore = createSampleStore(dbPool);
+// Refunds for managed answers the user could not use (no code, code that does
+// not parse or run, a no-op change, a result nobody received): each gateway
+// charge is reversed through Aether, within the workspace's daily refund
+// budget. A refused or cut-off answer keeps its charge. The charges of answers
+// the app was given are kept for two days, so one whose code then fails in
+// the app's kernel can still be refunded
+const answerRefunds = {
+  charges: createGenerationChargeStore(dbPool),
+  refunds: createGenerationRefunds({
+    billing,
+    budget: createDbRefundBudget(dbPool),
+    logFailure: (reason) => console.error(`[refunds] ${reason}`),
+  }),
+};
 // Forward each in-app consent toggle to the central ledger (omni-api), the
 // authoritative fleet-wide record other surfaces read. Without OMNI_API_URL the
 // client is a no-op and the local capture-gate still works; a central-origin
@@ -170,6 +187,7 @@ const generationWorker = provisioner
       breaker: spendBreaker,
       events,
       samples: sampleStore,
+      ...answerRefunds,
       provisioner,
       concurrency: aiConfig.jobWorkerConcurrency,
     })
@@ -248,6 +266,7 @@ const app = new Elysia({
       authenticate: authenticateUser,
       events,
       samples: sampleStore,
+      ...answerRefunds,
       provisioner,
       resolveTier,
       resolveFunding,
@@ -276,6 +295,7 @@ const app = new Elysia({
       rateLimiter: aiRateLimiter,
       authenticate: authenticateUser,
       events,
+      refunds: answerRefunds.refunds,
       provisioner,
       resolveTier,
       resolveFunding,
