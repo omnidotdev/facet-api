@@ -23,16 +23,25 @@ interface ModelRate {
  * Known Claude model list prices, keyed by the Synapse model id
  * (provider-prefixed, e.g. anthropic/...) since that is what is sent to the
  * gateway. Synapse is the source of truth for real spend when it returns a
- * cost; this table only backs the breaker's estimate
+ * cost; this table only backs the breaker's estimate. The 5.5 rates come from
+ * https://platform.claude.com/docs/en/about-claude/pricing
  */
 const BREAKER_ESTIMATE_RATES: Record<string, ModelRate> = {
+  "anthropic/claude-opus-5-5": {
+    inputCentsPerMTok: 400,
+    outputCentsPerMTok: 2000,
+  },
+  "anthropic/claude-sonnet-5-5": {
+    inputCentsPerMTok: 200,
+    outputCentsPerMTok: 1000,
+  },
+  "anthropic/claude-haiku-5-5": {
+    inputCentsPerMTok: 10,
+    outputCentsPerMTok: 50,
+  },
   "anthropic/claude-opus-4-6": {
     inputCentsPerMTok: 1500,
     outputCentsPerMTok: 7500,
-  },
-  "anthropic/claude-sonnet-4-5-20250929": {
-    inputCentsPerMTok: 300,
-    outputCentsPerMTok: 1500,
   },
   "anthropic/claude-haiku-4-5-20251001": {
     inputCentsPerMTok: 100,
@@ -49,8 +58,10 @@ const DEFAULT_MODEL_RATE: ModelRate = {
 // Sonnet is the default: strong at code and far cheaper per token than Opus,
 // which matters for a high-volume generation endpoint. Model ids are Synapse's
 // provider-prefixed ids (confirmed against the gateway's /v1/models). Override
-// with FACET_AI_MODEL (e.g. anthropic/claude-opus-4-6) for maximum quality
-const DEFAULT_MODEL = "anthropic/claude-sonnet-4-5-20250929";
+// with FACET_AI_MODEL (e.g. anthropic/claude-opus-5-5) for maximum quality.
+// Sonnet 5.5 replaces the retired Sonnet 4.5 (shut down 2026-11-30), see
+// https://platform.claude.com/docs/en/about-claude/model-deprecations
+const DEFAULT_MODEL = "anthropic/claude-sonnet-5-5";
 
 // The default is now Synapse smart routing: the virtual `auto` model lets the
 // gateway pick the best/cheapest model per request. If the gateway refuses the virtual

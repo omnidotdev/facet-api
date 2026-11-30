@@ -83,7 +83,7 @@ The service boots with nothing set. Every variable is optional; the managed path
 | `SYNAPSE_API_URL` | _(unset)_ | Synapse provisioning API (api.synapse, not the gateway). Required, with `SYNAPSE_GATEWAY_SECRET`, for managed generation. |
 | `SYNAPSE_GATEWAY_SECRET` | _(unset)_ | Gateway secret for the internal provisioning call. Required, with `SYNAPSE_API_URL`, for managed generation. Never shipped to the browser. |
 | `FACET_AI_MODEL` | `auto` | Model passed through to Synapse (a virtual routed model or a provider-prefixed id). |
-| `FACET_AI_FALLBACK_MODEL` | `anthropic/claude-sonnet-4-5-20250929` | Concrete model used if the gateway refuses a virtual model (never on a `402`). |
+| `FACET_AI_FALLBACK_MODEL` | `anthropic/claude-sonnet-5-5` | Concrete model used if the gateway refuses a virtual model (never on a `402`). |
 | `MAX_PROMPT_CHARS` | `2000` | Maximum accepted prompt length. |
 | `MAX_CODE_CHARS` | `100000` | Maximum length of the model code an edit request sends along. |
 | `MAX_OUTPUT_TOKENS` | `8192` | Output token ceiling per call, including the model's hidden thinking. |

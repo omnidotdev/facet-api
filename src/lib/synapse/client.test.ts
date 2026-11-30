@@ -260,7 +260,7 @@ describe("callSynapse virtual-model routing fallback", () => {
     }
   };
 
-  const FALLBACK = "anthropic/claude-sonnet-4-5-20250929";
+  const FALLBACK = "anthropic/claude-sonnet-5-5";
 
   test("degrades to the concrete fallback when the virtual model is refused", async () => {
     setEnv();

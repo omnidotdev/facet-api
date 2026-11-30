@@ -36,7 +36,7 @@ describe("getAiConfig", () => {
     const cfg = getAiConfig();
     expect(cfg.managedEnabled).toBe(false);
     expect(cfg.model).toBe("auto");
-    expect(cfg.fallbackModel).toBe("anthropic/claude-sonnet-4-5-20250929");
+    expect(cfg.fallbackModel).toBe("anthropic/claude-sonnet-5-5");
     expect(cfg.maxPromptChars).toBe(2000);
     expect(cfg.maxOutputTokens).toBe(8192);
     expect(cfg.dailySpendCeilingCents).toBe(500);
@@ -59,6 +59,37 @@ describe("getAiConfig", () => {
       inputCentsPerMTok: 400,
       outputCentsPerMTok: 2000,
     });
+  });
+
+  test("the default fallback is the Sonnet 5.5 replacement, never a retired model", () => {
+    // Sonnet 4.5 was shut down 2026-11-30, see
+    // https://platform.claude.com/docs/en/about-claude/model-deprecations
+    const cfg = getAiConfig();
+    expect(cfg.fallbackModel).not.toContain("claude-sonnet-4-5");
+    expect(cfg.fallbackRate).toEqual({
+      inputCentsPerMTok: 200,
+      outputCentsPerMTok: 1000,
+    });
+  });
+
+  test("rates every 5.5 model Synapse allows for Facet", () => {
+    for (const [model, rate] of [
+      [
+        "anthropic/claude-opus-5-5",
+        { inputCentsPerMTok: 400, outputCentsPerMTok: 2000 },
+      ],
+      [
+        "anthropic/claude-sonnet-5-5",
+        { inputCentsPerMTok: 200, outputCentsPerMTok: 1000 },
+      ],
+      [
+        "anthropic/claude-haiku-5-5",
+        { inputCentsPerMTok: 10, outputCentsPerMTok: 50 },
+      ],
+    ] as const) {
+      process.env.FACET_AI_MODEL = model;
+      expect(getAiConfig().rate).toEqual(rate);
+    }
   });
 
   test("enables the managed path only when provisioning is fully configured", () => {
