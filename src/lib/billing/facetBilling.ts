@@ -78,7 +78,8 @@ export const createTierResolver =
         FACET_APP_ID,
         TIER_FEATURE_KEY,
       );
-      const tier = value?.trim().toLowerCase();
+      // Read by type: the billing service sends raw JSON values
+      const tier = typeof value === "string" ? value.trim().toLowerCase() : "";
       return tier ? tier : FREE_TIER;
     } catch {
       return FREE_TIER;
