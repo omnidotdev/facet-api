@@ -3,6 +3,7 @@ import { resolveAccessToken } from "@omnidotdev/providers";
 import { QueryClient } from "@tanstack/query-core";
 import ms from "ms";
 
+import { fetchWithOutageGrace } from "lib/auth/userInfoOutage";
 import { AUTH_BASE_URL } from "lib/config/env.config";
 import { userTable } from "lib/db/schema";
 
@@ -20,11 +21,18 @@ class AuthenticationError extends Error {
   }
 }
 
+/**
+ * Caches each token's userinfo claims for 30 seconds, so a token the IDP stops
+ * honoring (expired, or revoked at sign-out) stops resolving within that
+ * window. `gcTime` drops unused entries after a minute; on a server TanStack
+ * Query otherwise keeps them for the life of the process.
+ */
 const queryClient = new QueryClient({
   defaultOptions: {
     queries: {
       retry: false,
-      staleTime: ms("2m"),
+      staleTime: ms("30s"),
+      gcTime: ms("1m"),
     },
   },
 });
@@ -48,8 +56,11 @@ const resolveUser: ResolveUserFn<SelectUser, GraphQLContext> = async (ctx) => {
       );
     }
 
-    // Resolve token (JWT or opaque) into user claims via providers
-    const claims = await queryClient.ensureQueryData({
+    // Resolve token (JWT or opaque) into user claims via providers. fetchQuery
+    // honors staleTime, so a token is re-checked at most 30 seconds after its
+    // last check; ensureQueryData returns any cached claims regardless, and on
+    // a server they are never garbage collected by default
+    const claims = await fetchWithOutageGrace(queryClient, {
       queryKey: ["UserInfo", { accessToken }],
       queryFn: () =>
         resolveAccessToken(accessToken, {
