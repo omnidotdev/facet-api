@@ -3,8 +3,26 @@ import { EnvelopArmor } from "@escape.tech/graphql-armor";
 import { GRAPHQL_MAX_COMPLEXITY_COST, isProdEnv } from "lib/config/env.config";
 
 /**
- * GraphQL Armor settings, exported so tests can exercise them under a finite
- * cost limit (the limit is unset, so unlimited, unless configured).
+ * Cost limit used when GRAPHQL_MAX_COMPLEXITY_COST is unset or malformed. An
+ * unset or non-numeric value must never disable the limit (it parses to NaN,
+ * which every query passes), so the limit fails closed to this instead. Sized
+ * at over 2x the most expensive operation facet-api's clients send (none send GraphQL today; facet-app does not use it)
+ */
+export const DEFAULT_MAX_COST = 400;
+
+/**
+ * Resolve the cost limit from the raw env value, falling back to the default
+ * for a missing, non-numeric, or non-positive value
+ */
+export const resolveMaxCost = (raw: string | undefined): number => {
+  const parsed = raw ? Number(raw) : Number.NaN;
+
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : DEFAULT_MAX_COST;
+};
+
+/**
+ * GraphQL Armor settings, exported so tests can exercise them under a chosen
+ * cost limit
  */
 export const armorConfig = {
   // https://escape.tech/graphql-armor/docs/plugins/block-field-suggestions
@@ -24,7 +42,7 @@ export const armorConfig = {
   // https://escape.tech/graphql-armor/docs/plugins/cost-limit
   costLimit: {
     enabled: true,
-    maxCost: +GRAPHQL_MAX_COMPLEXITY_COST!,
+    maxCost: resolveMaxCost(GRAPHQL_MAX_COMPLEXITY_COST),
     objectCost: 2,
     scalarCost: 1,
     depthCostFactor: 1.5,
