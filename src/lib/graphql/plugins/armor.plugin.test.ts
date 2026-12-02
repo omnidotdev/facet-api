@@ -1,11 +1,10 @@
 import { describe, expect, it, mock } from "bun:test";
 
-import { EnvelopArmor } from "@escape.tech/graphql-armor";
 import { createSchema, createYoga } from "graphql-yoga";
 
 import armorPlugin, {
   DEFAULT_MAX_COST,
-  armorConfig,
+  armorPluginsFor,
   resolveMaxCost,
 } from "./armor.plugin";
 
@@ -48,10 +47,7 @@ const errorsFor = async (plugins: typeof armorPlugin, query: string) => {
 // exercise the shipped cost settings under a 1000 limit, above the default
 // (deep test queries then stay under the cost limit, so the depth limit is
 // what refuses them)
-const { plugins: limitedArmorPlugin } = new EnvelopArmor({
-  ...armorConfig,
-  costLimit: { ...armorConfig.costLimit, maxCost: 1000 },
-}).protect();
+const limitedArmorPlugin = armorPluginsFor(1000);
 
 describe("armor cost limit", () => {
   it("prices a selection written with fragments like the same selection inlined", async () => {
@@ -82,7 +78,7 @@ describe("armor cost limit", () => {
   it("still rejects a query whose real cost is over the limit", async () => {
     const errors = await errorsFor(
       limitedArmorPlugin,
-      "{ node { children(first: 500) { a b c } } }",
+      "{ node { children(first: 100) { a b c children(first: 100) { a } } } }",
     );
 
     expect(errors.some((m) => m.includes("Query Cost limit"))).toBe(true);
@@ -162,13 +158,13 @@ describe("armor default cost limit", () => {
     };
 
     // each level spreads the next four times: few tokens, but a real
-    // (flattened) cost of ~24000
+    // (flattened) cost of ~16000
     const fanOut = [
       "query FanOut { ...B1 }",
-      ...[1, 2, 3, 4, 5].map(
+      ...[1, 2, 3, 4, 5, 6, 7].map(
         (i) => `fragment B${i} on Query { ${`...B${i + 1} `.repeat(4)}}`,
       ),
-      "fragment B6 on Query { __typename }",
+      "fragment B8 on Query { __typename }",
     ].join("\n");
 
     expect(await messagesFor("{ __typename }")).toEqual([]);
