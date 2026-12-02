@@ -80,3 +80,8 @@ export const CONSENT_WEBHOOK_SECRET = env.CONSENT_WEBHOOK_SECRET;
 export const isDevEnv = NODE_ENV === "development",
   isProdEnv = NODE_ENV === "production",
   protectRoutes = PROTECT_ROUTES === "true";
+
+if (!GRAPHQL_MAX_COMPLEXITY_COST)
+  console.warn(
+    "GRAPHQL_MAX_COMPLEXITY_COST not set, using the default query cost limit",
+  );
