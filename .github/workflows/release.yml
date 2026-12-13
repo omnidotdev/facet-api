@@ -20,28 +20,8 @@ permissions:
 
 jobs:
   release:
-    name: Version 🦋
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v6
-
-      - uses: oven-sh/setup-bun@v2
-        with:
-          # Pin so CI matches the Bun that writes the committed lockfile and
-          # resolution stays reproducible
-          bun-version-file: package.json
-
-      - name: Install dependencies
-        run: bun install --frozen-lockfile
-
-      # Opens/updates the "Version Packages" PR from pending changesets. When none
-      # remain (the PR was just merged), runs `changeset publish`, which skips the
-      # npm publish for this private package and git-tags the release because
-      # privatePackages.tag is on.
-      - name: Create release pull request or tag release
-        uses: changesets/action@v1
-        with:
-          version: bunx changeset version
-          publish: bunx changeset publish
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    uses: omnidotdev/.github/.github/workflows/release.yml@master
+    secrets: inherit
+    with:
+      version-script: bunx changeset version
+      publish-script: bunx changeset publish
