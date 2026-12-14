@@ -1,5 +1,6 @@
 import { Elysia } from "elysia";
 
+import { logSafeError } from "lib/logging/logSafeError";
 import { AI_TRAINING_CONSENT_VERSION } from "lib/routes/sampleStore";
 
 import type { SampleStore } from "lib/routes/sampleStore";
@@ -79,7 +80,7 @@ export const createConsentRoute = (deps: ConsentDeps) =>
     try {
       await deps.store.setConsent(identity.userId, input.consent);
     } catch (err) {
-      logFailure(err instanceof Error ? err.message : "unknown error");
+      logFailure(logSafeError(err));
       set.status = 500;
       return { error: MESSAGES.failed };
     }

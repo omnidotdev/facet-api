@@ -8,6 +8,7 @@ import {
   workspaceBillingEntity,
 } from "lib/billing/facetBilling";
 import { getAiConfig } from "lib/config/ai.config";
+import { logSafeError } from "lib/logging/logSafeError";
 
 import type { SpendBreaker } from "@omnidotdev/providers";
 import type { Authenticate } from "lib/auth/authenticateUser";
@@ -253,6 +254,6 @@ export const recordFreeSpend = async (
   try {
     await breaker.record(costCents);
   } catch (err) {
-    logFailure(`breaker record failed: ${errorText(err)}`);
+    logFailure(`breaker record failed: ${logSafeError(err)}`);
   }
 };

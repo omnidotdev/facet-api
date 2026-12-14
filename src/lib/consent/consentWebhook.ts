@@ -4,6 +4,7 @@ import { CONSENT_WEBHOOK_SECRET } from "lib/config/env.config";
 import { applyConsentChange } from "lib/consent/consentConsumer";
 import verifyHmacSignature from "lib/crypto/verifyHmacSignature";
 import { dbPool } from "lib/db";
+import { logSafeError } from "lib/logging/logSafeError";
 import { createSampleStore } from "lib/routes/sampleStore";
 
 import type { ConsentChangeResult } from "lib/consent/consentConsumer";
@@ -108,7 +109,10 @@ export const handleConsentDelivery = async ({
     };
   } catch (err) {
     // an apply/db failure is retryable: 500 so Vortex redelivers
-    console.error("[consent webhook] failed to apply consent change:", err);
+    console.error(
+      "[consent webhook] failed to apply consent change:",
+      logSafeError(err),
+    );
     return { status: 500, body: "Internal Server Error" };
   }
 };

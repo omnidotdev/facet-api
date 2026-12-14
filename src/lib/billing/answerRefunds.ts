@@ -1,3 +1,5 @@
+import { logSafeError } from "lib/logging/logSafeError";
+
 import type { GenerationChargeStore } from "lib/billing/generationChargeStore";
 import type {
   ChargeRefundReason,
@@ -11,9 +13,6 @@ export interface AnswerRefundDeps {
   /** Reverses charges within the workspace's daily refund budget */
   refunds?: GenerationRefunds;
 }
-
-const errorText = (err: unknown) =>
-  err instanceof Error ? err.message : "unknown error";
 
 /**
  * Refund an answer the app was given whose code then did not run: a repair of
@@ -39,7 +38,7 @@ export const refundReturnedAnswer = async (
     if (!call) return false;
     return await deps.refunds.refund(answer.workspaceId, [call], reason);
   } catch (err) {
-    logFailure(`answer refund failed: ${errorText(err)}`);
+    logFailure(`answer refund failed: ${logSafeError(err)}`);
     return false;
   }
 };

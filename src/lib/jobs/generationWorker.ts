@@ -1,4 +1,5 @@
 import { refundReturnedAnswer } from "lib/billing/answerRefunds";
+import { logSafeError } from "lib/logging/logSafeError";
 import { ERROR_CODES } from "lib/routes/errorCodes";
 import { GENERATE_MESSAGES, runGeneration } from "lib/routes/generationCore";
 import { provisionManagedKey } from "lib/routes/managedAccess";
@@ -114,9 +115,6 @@ const requestFromJob = (job: SelectGenerationJob): GenerationRequest => {
   return { ...base, kind: "draft" };
 };
 
-const errorText = (err: unknown) =>
-  err instanceof Error ? err.message : "unknown error";
-
 const defaultLog = (reason: string): void => {
   // biome-ignore lint/suspicious/noConsole: server-side failure log, no secrets
   console.error(`[generation-worker] ${reason}`);
@@ -207,9 +205,11 @@ export const createGenerationWorker = (
       // an unexpected error (e.g. the database), never a retry: record a
       // generic failure when possible; if even that fails the heartbeat stops
       // and the sweep interrupts the job
-      log(`job ${job.id} failed: ${errorText(err)}`);
+      log(`job ${job.id} failed: ${logSafeError(err)}`);
       await finishFailed("failed", 502).catch((writeErr: unknown) => {
-        log(`job ${job.id} could not be marked failed: ${errorText(writeErr)}`);
+        log(
+          `job ${job.id} could not be marked failed: ${logSafeError(writeErr)}`,
+        );
       });
     }
   };
@@ -229,7 +229,7 @@ export const createGenerationWorker = (
         inFlight.set(job.id, running);
       }
     } catch (err) {
-      logThrottled(`claiming jobs failed: ${errorText(err)}`);
+      logThrottled(`claiming jobs failed: ${logSafeError(err)}`);
     } finally {
       ticking = false;
     }
@@ -248,7 +248,7 @@ export const createGenerationWorker = (
       // the answer charges kept for refunds expire too
       await deps.charges?.purgeExpired(now);
     } catch (err) {
-      logThrottled(`job sweep failed: ${errorText(err)}`);
+      logThrottled(`job sweep failed: ${logSafeError(err)}`);
     }
   };
 
@@ -256,7 +256,7 @@ export const createGenerationWorker = (
     try {
       await deps.store.heartbeat(workerId, [...inFlight.keys()], now);
     } catch (err) {
-      logThrottled(`job heartbeat failed: ${errorText(err)}`);
+      logThrottled(`job heartbeat failed: ${logSafeError(err)}`);
     }
   };
 
@@ -295,7 +295,7 @@ export const createGenerationWorker = (
       try {
         await deps.store.interruptWorker(workerId, INTERRUPTED_FAILURE);
       } catch (err) {
-        log(`interrupting in-flight jobs failed: ${errorText(err)}`);
+        log(`interrupting in-flight jobs failed: ${logSafeError(err)}`);
       }
     },
   };
