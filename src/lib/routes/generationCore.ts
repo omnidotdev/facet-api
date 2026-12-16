@@ -1,6 +1,7 @@
 import { refundReturnedAnswer } from "lib/billing/answerRefunds";
 import { chargedCall } from "lib/billing/generationRefunds";
 import { getAiConfig } from "lib/config/ai.config";
+import { logSafeError } from "lib/logging/logSafeError";
 import {
   buildEditMessages,
   buildRefineMessages,
@@ -496,7 +497,7 @@ export const runGeneration = async (
         call: chargedCall(result),
       })
       .catch((err: unknown) => {
-        logFailure(`charge record failed: ${errorText(err)}`);
+        logFailure(`charge record failed: ${logSafeError(err)}`);
       });
   }
 
@@ -539,7 +540,7 @@ export const runGeneration = async (
         model: cfg.model,
       })
       .catch((err: unknown) => {
-        logFailure(`sample capture failed: ${errorText(err)}`);
+        logFailure(`sample capture failed: ${logSafeError(err)}`);
       });
   }
 

@@ -41,6 +41,6 @@ describe("recordFreeSpend (the belt-and-braces breaker)", () => {
       3,
       (reason) => logged.push(reason),
     );
-    expect(logged).toEqual(["breaker record failed: db down"]);
+    expect(logged).toEqual(["breaker record failed: Error: db down"]);
   });
 });

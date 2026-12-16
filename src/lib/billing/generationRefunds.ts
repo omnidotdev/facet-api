@@ -1,5 +1,6 @@
 import { workspaceBillingEntity } from "lib/billing/facetBilling";
 import { wholeCents } from "lib/billing/refundBudget";
+import { logSafeError } from "lib/logging/logSafeError";
 
 import type { BillingProvider } from "@omnidotdev/providers";
 import type { RefundBudget } from "lib/billing/refundBudget";
@@ -52,9 +53,6 @@ interface GenerationRefundsDeps {
   logFailure: (reason: string) => void;
 }
 
-const errorText = (err: unknown) =>
-  err instanceof Error ? err.message : "unknown error";
-
 /**
  * Build the refunder. Each charge is reversed in full through Aether, at most
  * once (the reversal is idempotent on the charge id). A refund costs real
@@ -91,7 +89,7 @@ export const createGenerationRefunds = (
       }
     } catch (err) {
       deps.logFailure(
-        `refund withheld, charges stand: refund budget unavailable (${reason}, ${chargeIds.join(", ")}): ${errorText(err)}`,
+        `refund withheld, charges stand: refund budget unavailable (${reason}, ${chargeIds.join(", ")}): ${logSafeError(err)}`,
       );
       return false;
     }
