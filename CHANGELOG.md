@@ -1,5 +1,13 @@
 # @omnidotdev/facet-api
 
+## 0.5.1
+
+### Patch Changes
+
+- [#77](https://github.com/omnidotdev/facet-api/pull/77) [`90adc8b`](https://github.com/omnidotdev/facet-api/commit/90adc8b6e8c2eb8935beb7a25cf6dc8ddcadd5e7) Thanks [@coopbri](https://github.com/coopbri)! - Security: dependency update. The GraphQL server now runs GraphQL Yoga 5, the version the API is built and tested against, instead of an older copy with an unpatched dependency advisory. Errors for malformed or invalid GraphQL requests now include an error code (`extensions.code`)
+
+- [#80](https://github.com/omnidotdev/facet-api/pull/80) [`0919fd3`](https://github.com/omnidotdev/facet-api/commit/0919fd3de4bf8540314fd586ad5cea3817d20746) Thanks [@coopbri](https://github.com/coopbri)! - Importing an SVG or image from a URL now connects only to the address that passed the safety check, so a link cannot switch its DNS answer to reach a private network.
+
 ## 0.5.0
 
 ### Minor Changes
