@@ -96,6 +96,44 @@ describe("callSynapse", () => {
     expect(headers.get("authorization")).toBe("Bearer sk-scoped");
   });
 
+  test("forwards the end user's token in x-omni-user-token, keeping the key as the credential", async () => {
+    const { fetchImpl, calls } = mockFetch(anthropicResponse("x"));
+
+    await callSynapse(
+      {
+        system: "s",
+        messages: [{ role: "user", content: "p" }],
+        maxTokens: 10,
+        apiKey: "sk-scoped",
+        userToken: "user-tok",
+      },
+      { ...baseOpts, fetchImpl },
+    );
+
+    const headers = new Headers(calls[0]!.init.headers);
+    expect(headers.get("x-omni-user-token")).toBe("user-tok");
+    expect(headers.get("x-api-key")).toBe("sk-scoped");
+    expect(headers.get("authorization")).toBe("Bearer sk-scoped");
+  });
+
+  test("sends no user token header when none is given", async () => {
+    const { fetchImpl, calls } = mockFetch(anthropicResponse("x"));
+
+    await callSynapse(
+      {
+        system: "s",
+        messages: [{ role: "user", content: "p" }],
+        maxTokens: 10,
+        apiKey: "sk-scoped",
+      },
+      { ...baseOpts, fetchImpl },
+    );
+
+    expect(new Headers(calls[0]!.init.headers).has("x-omni-user-token")).toBe(
+      false,
+    );
+  });
+
   test("surfaces the gateway status on a refusal (402 out of credits, 503 unavailable)", async () => {
     for (const status of [402, 503]) {
       const { fetchImpl } = mockFetch({ error: "nope" }, status);

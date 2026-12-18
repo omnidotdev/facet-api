@@ -40,8 +40,8 @@ const inList = (values: readonly string[]) =>
  * Holds the user's prompt, the follow-up context a repair or refine needs, and
  * the result code, only for as long as the user needs them: a row is deleted
  * when the user dismisses it or at `expiresAt` (24 hours after it was queued),
- * whichever comes first, so this is never a second copy of anyone's data. It is
- * NOT the consented training dataset (`generation_sample`). Never holds a key:
+ * whichever comes first, so this is never a second copy of anyone's data, and
+ * never AI-training data (Facet keeps none). Never holds a key or a user token:
  * BYOK stays on the synchronous `/generate` route, and the managed key is
  * provisioned again by the worker when the job runs.
  *
@@ -57,7 +57,7 @@ export const generationJobTable = pgTable(
     userId: text().notNull(),
     // the personal workspace billed for the call
     workspaceId: text().notNull(),
-    // correlation id shared with the generation's CloudEvents and samples
+    // correlation id shared with the generation's CloudEvents
     generationId: text().notNull(),
     kind: text().$type<GenerationJobKind>().notNull(),
     status: text().$type<GenerationJobStatus>().notNull().default("queued"),

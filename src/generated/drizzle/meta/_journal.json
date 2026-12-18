@@ -57,6 +57,13 @@
       "when": 1795997922452,
       "tag": "0007_tearful_barracuda",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1797578213062,
+      "tag": "0008_sparkling_earthquake",
+      "breakpoints": true
     }
   ]
 }

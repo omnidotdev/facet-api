@@ -18,13 +18,17 @@ import {
   idToken,
   opaqueToken,
   rs256Jwt,
+  userinfoClaims,
   userinfoState,
   verifierFor,
 } from "test/util/accessTokens";
 
 import {
+  AI_TRAINING_CLAIM,
   authenticateUser,
   createAuthenticateUser,
+  readBearerToken,
+  resolveAiTrainingConsent,
   resolvePersonalWorkspace,
 } from "./authenticateUser";
 
@@ -298,5 +302,68 @@ describe("access token policy on the managed AI routes", () => {
     expect(
       warnings.some((message) => message.includes("AUTH_CLIENT_IDS")),
     ).toBe(true);
+  });
+
+  test("carries the account AI-training claim from the verified userinfo", async () => {
+    const { verifier } = verifierFor("enforce");
+
+    const optedIn = await accessJwt(AUDIENCE);
+    userinfoClaims.set(optedIn, {
+      sub: "user-1",
+      [AI_TRAINING_CLAIM]: true,
+    } as UserInfoClaims);
+    expect(
+      (await createAuthenticateUser(verifier)(bearer(optedIn)))
+        ?.aiTrainingConsent,
+    ).toBe(true);
+
+    const undecided = await accessJwt(AUDIENCE);
+    expect(
+      (await createAuthenticateUser(verifier)(bearer(undecided)))
+        ?.aiTrainingConsent,
+    ).toBe(false);
+  });
+});
+
+describe("resolveAiTrainingConsent", () => {
+  const withClaim = (value: unknown): UserInfoClaims =>
+    ({ sub: "user-1", [AI_TRAINING_CLAIM]: value }) as UserInfoClaims;
+
+  test("reads the namespaced account claim key", () => {
+    expect(AI_TRAINING_CLAIM).toBe(
+      "https://manifold.omni.dev/@omni/claims/ai_training",
+    );
+  });
+
+  test("true only when the claim is exactly true", () => {
+    expect(resolveAiTrainingConsent(withClaim(true))).toBe(true);
+  });
+
+  test("off when the claim is absent, false, or not a boolean", () => {
+    expect(resolveAiTrainingConsent(userinfo())).toBe(false);
+    expect(resolveAiTrainingConsent(withClaim(false))).toBe(false);
+    expect(resolveAiTrainingConsent(withClaim("true"))).toBe(false);
+    expect(resolveAiTrainingConsent(withClaim(1))).toBe(false);
+  });
+});
+
+describe("readBearerToken", () => {
+  test("returns the token of a bearer header, any scheme case", () => {
+    expect(
+      readBearerToken(requestWith({ authorization: "Bearer tok-1" })),
+    ).toBe("tok-1");
+    expect(
+      readBearerToken(requestWith({ authorization: "bearer tok-2" })),
+    ).toBe("tok-2");
+  });
+
+  test("null without a header, for another scheme, or an empty token", () => {
+    expect(readBearerToken(requestWith())).toBeNull();
+    expect(
+      readBearerToken(requestWith({ authorization: "Basic abc123" })),
+    ).toBeNull();
+    expect(
+      readBearerToken(requestWith({ authorization: "Bearer   " })),
+    ).toBeNull();
   });
 });
