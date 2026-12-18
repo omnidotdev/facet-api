@@ -7,6 +7,7 @@ import {
 import { createMemoryJobStore } from "test/fakes/memoryJobStore";
 
 import { createGenerationWorker } from "lib/jobs/generationWorker";
+import { createUserTokenHandoff } from "lib/jobs/userTokenHandoff";
 
 import type { SpendBreaker } from "@omnidotdev/providers";
 import type { NewGenerationJob } from "lib/jobs/generationJobStore";
@@ -158,23 +159,16 @@ describe("generation worker", () => {
     expect(rows[0]!.finishedAt).not.toBeNull();
   });
 
-  test("emits the same usage event and consented sample as the synchronous route", async () => {
+  test("emits the same usage event as the synchronous route", async () => {
     const emitted: {
       type: string;
       correlationId?: string;
       subject?: string;
     }[] = [];
-    const captured: { generationId: string; userId: string; code: string }[] =
-      [];
     const { store, worker } = setup({
       events: {
         async emit(event) {
           emitted.push(event);
-        },
-      },
-      samples: {
-        async capture(sample) {
-          captured.push(sample);
         },
       },
     });
@@ -189,13 +183,41 @@ describe("generation worker", () => {
       correlationId: "gen-1",
       subject: "user-1",
     });
-    expect(captured).toEqual([
-      expect.objectContaining({
-        generationId: "gen-1",
-        userId: "user-1",
-        code: CODE,
-      }),
-    ]);
+  });
+
+  test("forwards the user token handed over at enqueue, taking it once", async () => {
+    const { caller, calls } = makeCaller();
+    const handoff = createUserTokenHandoff();
+    const { store, worker } = setup({
+      callSynapse: caller,
+      tokenHandoff: handoff,
+    });
+    const queued = await store.enqueue(newJob(), 3);
+    if (!queued.ok) throw new Error("enqueue refused");
+    const { job } = queued;
+    handoff.put(job.id, "user-tok");
+
+    await worker.tick();
+    await worker.idle();
+
+    expect(calls[0]!.userToken).toBe("user-tok");
+    // taken, so it does not outlive the run
+    expect(handoff.take(job.id)).toBeUndefined();
+  });
+
+  test("a job with no handed-over token runs without one", async () => {
+    const { caller, calls } = makeCaller();
+    const { store, rows, worker } = setup({
+      callSynapse: caller,
+      tokenHandoff: createUserTokenHandoff(),
+    });
+    await store.enqueue(newJob(), 3);
+
+    await worker.tick();
+    await worker.idle();
+
+    expect(rows[0]!.status).toBe("succeeded");
+    expect(calls[0]!.userToken).toBeUndefined();
   });
 
   test("a repair job sends the prior code and its error back to the model", async () => {

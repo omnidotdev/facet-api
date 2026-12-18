@@ -117,6 +117,7 @@ const makeApp = (
       authenticate: async () => ({
         userId: "user-1",
         personalWorkspace: { id: "ws-1", slug: "user-1" },
+        aiTrainingConsent: false,
       }),
       provisioner: { resolveKey: async () => "sk-scoped" },
       resolveTier: async () => "pro",

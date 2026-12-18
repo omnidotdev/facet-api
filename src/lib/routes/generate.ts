@@ -1,5 +1,6 @@
 import { Elysia } from "elysia";
 
+import { readBearerToken } from "lib/auth/authenticateUser";
 import { refundReturnedAnswer } from "lib/billing/answerRefunds";
 import { getAiConfig } from "lib/config/ai.config";
 import { clientIp } from "lib/routes/clientIp";
@@ -97,11 +98,14 @@ export const createGenerateRoute = (deps: GenerateDeps) =>
           set.status = access.status;
           return errorBody(access.reason);
         }
-        auth = { grant: access };
+        // the signed-in user's own token rides along so the gateway can honor
+        // their account's AI-training switch
+        const userToken = readBearerToken(request);
+        auth = { grant: access, ...(userToken ? { userToken } : {}) };
       }
 
-      // 5. the generation itself: one Synapse call, spend, code, telemetry, and
-      // a consented sample (shared with the background job worker)
+      // 5. the generation itself: one Synapse call, spend, code, and telemetry
+      // (shared with the background job worker)
       const outcome = await runGeneration(deps, parsed, auth, logFailure);
       if (!outcome.ok) {
         set.status = outcome.status;
