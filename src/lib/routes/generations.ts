@@ -1,5 +1,6 @@
 import { Elysia } from "elysia";
 
+import { readBearerToken } from "lib/auth/authenticateUser";
 import { getAiConfig } from "lib/config/ai.config";
 import { clientIp } from "lib/routes/clientIp";
 import {
@@ -12,6 +13,7 @@ import { resolveManagedAccess } from "lib/routes/managedAccess";
 import type { RateLimiter } from "lib/cost/rateLimit";
 import type { SelectGenerationJob } from "lib/db/schema";
 import type { GenerationJobStore } from "lib/jobs/generationJobStore";
+import type { UserTokenHandoff } from "lib/jobs/userTokenHandoff";
 import type { GenerationBody } from "lib/routes/generationCore";
 import type { ManagedDeps } from "lib/routes/managedAccess";
 
@@ -42,6 +44,11 @@ interface GenerationsDeps extends ManagedDeps {
   store: GenerationJobStore;
   /** Wake the worker after an enqueue so the job starts without a poll delay */
   onEnqueued?: () => void;
+  /**
+   * Hands the caller's access token to the worker in memory (never stored with
+   * the job), so the gateway can honor the account's AI-training switch
+   */
+  tokenHandoff?: Pick<UserTokenHandoff, "put">;
 }
 
 /** How many recent jobs a list returns */
@@ -151,6 +158,8 @@ export const createGenerationsRoute = (deps: GenerationsDeps) => {
           set.status = 429;
           return errorBody("tooManyJobs");
         }
+        const userToken = readBearerToken(request);
+        if (userToken) deps.tokenHandoff?.put(result.job.id, userToken);
         deps.onEnqueued?.();
         set.status = 202;
         return { job: toPublicJob(result.job) };

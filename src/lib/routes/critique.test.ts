@@ -107,17 +107,23 @@ const makeAuthenticator = (
         identity.personalWorkspace === undefined
           ? { id: `ws-${identity.userId}`, slug: identity.userId }
           : identity.personalWorkspace,
+      aiTrainingConsent: false,
     };
   return { authenticate };
 };
 
 const makeCaller = (text: string, costCents = 1.4) => {
-  const calls: { apiKey?: string; content: unknown }[] = [];
+  const calls: { apiKey?: string; content: unknown; userToken?: string }[] = [];
   const caller = (async (input: {
     apiKey?: string;
     messages: { content: unknown }[];
+    userToken?: string;
   }) => {
-    calls.push({ apiKey: input.apiKey, content: input.messages[0]?.content });
+    calls.push({
+      apiKey: input.apiKey,
+      content: input.messages[0]?.content,
+      userToken: input.userToken,
+    });
     return {
       text,
       usage: { inputTokens: 100, outputTokens: 50, costCents },
@@ -197,6 +203,25 @@ afterEach(() => {
 });
 
 describe("createCritiqueRoute", () => {
+  test("a managed critique forwards the caller's bearer token", async () => {
+    const { caller, calls } = makeCaller(VERDICT);
+    const res = await makeApp({ caller })(OK_BODY, {
+      authorization: "Bearer user-tok",
+    });
+    expect(res.status).toBe(200);
+    expect(calls.map((call) => call.userToken)).toEqual(["user-tok"]);
+  });
+
+  test("a BYOK critique forwards no token", async () => {
+    const { caller, calls } = makeCaller(VERDICT);
+    const res = await makeApp({ caller })(
+      { ...OK_BODY, byokKey: "sk-byok" },
+      { authorization: "Bearer user-tok" },
+    );
+    expect(res.status).toBe(200);
+    expect(calls.map((call) => call.userToken)).toEqual([undefined]);
+  });
+
   test("returns a structured verdict using the product-scoped key", async () => {
     const { provisioner, calls: provisionCalls } = makeProvisioner();
     const { caller, calls } = makeCaller(VERDICT);

@@ -23,9 +23,6 @@ type Caller = Parameters<typeof createGenerateRoute>[0]["callSynapse"];
 type Authenticate = Parameters<typeof createGenerateRoute>[0]["authenticate"];
 
 type Events = NonNullable<Parameters<typeof createGenerateRoute>[0]["events"]>;
-type Samples = NonNullable<
-  Parameters<typeof createGenerateRoute>[0]["samples"]
->;
 
 interface Overrides {
   caller?: Caller;
@@ -33,7 +30,6 @@ interface Overrides {
   rateLimiter?: RateLimiter;
   authenticate?: Authenticate;
   events?: Events;
-  samples?: Samples;
   /** null removes the provisioner (provisioning not configured) */
   provisioner?: ManagedKeyProvisioner | null;
   tier?: string;
@@ -81,23 +77,6 @@ const makeBreakerSpy = () => {
     },
   };
   return { breaker, touched };
-};
-
-/** A consented-sample store stub that records every capture. */
-const makeSamples = () => {
-  const captured: {
-    generationId: string;
-    userId: string;
-    prompt: string;
-    code: string;
-    model?: string;
-  }[] = [];
-  const samples: Samples = {
-    async capture(sample) {
-      captured.push(sample);
-    },
-  };
-  return { samples, captured };
 };
 
 /** Build an events stub that records every emitted event. */
@@ -150,6 +129,7 @@ const makeAuthenticator = (
           identity.personalWorkspace === undefined
             ? { id: `ws-${identity.userId}`, slug: identity.userId }
             : identity.personalWorkspace,
+        aiTrainingConsent: false,
       }
     );
   };
@@ -203,7 +183,6 @@ const makeApp = (overrides: Overrides = {}) => {
         overrides.authenticate ??
         makeAuthenticator({ userId: "user-1" }).authenticate,
       events: overrides.events,
-      samples: overrides.samples,
       provisioner:
         overrides.provisioner === null
           ? undefined
@@ -1033,60 +1012,102 @@ describe("POST /generate", () => {
       await Promise.resolve();
       expect(emitted[0]!.data).toMatchObject({ edited: true, refined: false });
     });
+  });
 
-    test("is never captured as a training sample", async () => {
-      const { samples, captured } = makeSamples();
-      const request = makeApp({ samples });
+  describe("the user's token for the gateway", () => {
+    /** A caller recording the user token each call carried */
+    const tokenCaller = () => {
+      const tokens: (string | undefined)[] = [];
+      const caller = (async (input: { userToken?: string }) => {
+        tokens.push(input.userToken);
+        return {
+          text: FENCED,
+          usage: { inputTokens: 100, outputTokens: 50, costCents: 1 },
+          stopReason: "end_turn",
+          chargeIds: [],
+        };
+      }) as Caller;
+      return { caller, tokens };
+    };
 
-      const res = await request({
-        prompt: "make it taller",
-        edit: { code: "return cube(10);" },
-      });
+    test("a managed generation forwards the caller's bearer token", async () => {
+      const { caller, tokens } = tokenCaller();
+      const request = makeApp({ caller });
+
+      const res = await request(
+        { prompt: "a 10mm cube" },
+        { authorization: "Bearer user-tok" },
+      );
 
       expect(res.status).toBe(200);
-      expect(captured).toHaveLength(0);
+      expect(tokens).toEqual(["user-tok"]);
     });
-  });
 
-  test("captures the consented sample for a managed generation (prompt, code, user, chain id)", async () => {
-    const { samples, captured } = makeSamples();
-    const request = makeApp({ samples });
+    test("an edit forwards no token, so it is never kept for training", async () => {
+      const { caller, tokens } = tokenCaller();
+      const request = makeApp({ caller });
 
-    const res = await request({ prompt: "a 10mm cube" });
-    const body = await res.json();
+      const res = await request(
+        { prompt: "make it taller", edit: { code: "return cube(10);" } },
+        { authorization: "Bearer user-tok" },
+      );
 
-    expect(res.status).toBe(200);
-    // the consent gate itself lives in the store; the route hands it the pair
-    expect(captured).toHaveLength(1);
-    expect(captured[0]).toMatchObject({
-      userId: "user-1",
-      prompt: "a 10mm cube",
-      code: CODE,
-      generationId: body.generationId,
+      expect(res.status).toBe(200);
+      expect(tokens).toEqual([undefined]);
     });
-  });
 
-  test("never captures a BYOK generation (no signed-in user to attribute or gate on)", async () => {
-    const { samples, captured } = makeSamples();
-    const request = makeApp({ samples });
+    test("a repair of an edit forwards no token either", async () => {
+      const { caller, tokens } = tokenCaller();
+      const request = makeApp({ caller });
 
-    const res = await request({ prompt: "a 10mm cube", byokKey: "sk-byok" });
+      const res = await request(
+        {
+          prompt: "make it taller",
+          edit: { code: "return cube(10);" },
+          previous: { code: "broken()", error: "boom" },
+          attempt: 1,
+        },
+        { authorization: "Bearer user-tok" },
+      );
 
-    expect(res.status).toBe(200);
-    expect(captured).toHaveLength(0);
-  });
+      expect(res.status).toBe(200);
+      expect(tokens).toEqual([undefined]);
+    });
 
-  test("a capture failure never fails the generation", async () => {
-    const samples: Samples = {
-      async capture() {
-        throw new Error("database down");
-      },
-    };
-    const request = makeApp({ samples });
+    test("a repair or refine forwards the token", async () => {
+      const { caller, tokens } = tokenCaller();
+      const request = makeApp({ caller });
 
-    const res = await request({ prompt: "a 10mm cube" });
+      await request(
+        {
+          prompt: "a 10mm cube",
+          previous: { code: "broken()", error: "boom" },
+          attempt: 1,
+        },
+        { authorization: "Bearer user-tok" },
+      );
+      await request(
+        {
+          prompt: "a 10mm cube",
+          refine: { code: "return cube(9);", suggestion: "make it 10mm" },
+        },
+        { authorization: "Bearer user-tok" },
+      );
 
-    expect(res.status).toBe(200);
-    expect((await res.json()).code).toBe(CODE);
+      expect(tokens).toEqual(["user-tok", "user-tok"]);
+    });
+
+    test("a BYOK generation forwards no token", async () => {
+      const { caller, tokens } = tokenCaller();
+      const request = makeApp({ caller });
+
+      const res = await request(
+        { prompt: "a 10mm cube", byokKey: "sk-byok" },
+        { authorization: "Bearer user-tok" },
+      );
+
+      expect(res.status).toBe(200);
+      expect(tokens).toEqual([undefined]);
+    });
   });
 });

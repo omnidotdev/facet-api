@@ -1,5 +1,6 @@
 import { Elysia } from "elysia";
 
+import { readBearerToken } from "lib/auth/authenticateUser";
 import { chargedCall } from "lib/billing/generationRefunds";
 import { getAiConfig } from "lib/config/ai.config";
 import { clientIp } from "lib/routes/clientIp";
@@ -219,6 +220,9 @@ export const createCritiqueRoute = (deps: CritiqueDeps) =>
       set.status = 503;
       return errorBody("unavailable");
     }
+    // a signed-in user's own token rides along so the gateway can honor their
+    // account's AI-training switch (never logged)
+    const userToken = grant ? readBearerToken(request) : null;
 
     // 4. build the multimodal critique turn (text + the render)
     const content: SynapseContentBlock[] = [
@@ -262,6 +266,7 @@ export const createCritiqueRoute = (deps: CritiqueDeps) =>
           messages: [{ role: "user", content: [...content, ...note] }],
           maxTokens: cfg.maxOutputTokens,
           apiKey,
+          ...(userToken ? { userToken } : {}),
         });
       } catch (err) {
         logFailure(

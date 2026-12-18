@@ -5,9 +5,6 @@ import { createCapabilitiesRoute } from "./capabilities";
 import type { WorkspaceFunding } from "lib/billing/facetBilling";
 
 type Billing = Parameters<typeof createCapabilitiesRoute>[0]["billing"];
-type Store = NonNullable<
-  Parameters<typeof createCapabilitiesRoute>[0]["store"]
->;
 
 /** An Aether stub serving a fixed retail-USD balance and recording lookups */
 const makeBilling = (balance: number | null = 1.2345) => {
@@ -20,13 +17,6 @@ const makeBilling = (balance: number | null = 1.2345) => {
   };
   return { billing, calls };
 };
-
-/** A consent store stub serving a fixed opt-in state. */
-const makeStore = (consent: boolean): Store => ({
-  async getConsent() {
-    return consent;
-  },
-});
 
 type Authenticate = Parameters<
   typeof createCapabilitiesRoute
@@ -52,7 +42,6 @@ const probe = (
   authenticate: Authenticate,
   billing: Billing = makeBilling().billing,
   tier = "free",
-  store?: Store,
   tierCalls: string[] = [],
   funding: WorkspaceFunding | Error = FUNDED,
   fundingCalls: string[] = [],
@@ -71,10 +60,12 @@ const probe = (
       return funding;
     },
     resolveCardOffer: cardOffer,
-    store,
   }).handle(new Request("http://local/capabilities"));
 
-/** A signed-in user whose personal workspace is `ws-<userId>` (slug `<userId>`) */
+/**
+ * A signed-in user whose personal workspace is `ws-<userId>` (slug `<userId>`),
+ * with the account's AI-training switch as given (off by default)
+ */
 const signedInAs =
   (
     userId: string,
@@ -82,8 +73,9 @@ const signedInAs =
       id: `ws-${userId}`,
       slug: userId,
     },
+    aiTrainingConsent = false,
   ): Authenticate =>
-  async () => ({ userId, personalWorkspace });
+  async () => ({ userId, personalWorkspace, aiTrainingConsent });
 const signedOut = async () => null;
 
 describe("/capabilities", () => {
@@ -115,10 +107,10 @@ describe("/capabilities", () => {
     const { billing, calls } = makeBilling(1.2345);
     const tierCalls: string[] = [];
     const body = await (
-      await probe(signedInAs("user-1"), billing, "pro", undefined, tierCalls)
+      await probe(signedInAs("user-1"), billing, "pro", tierCalls)
     ).json();
     // $1.2345 retail is 123.45 credits, floored so the display never overstates.
-    // Consent defaults off when no store is wired (the probe omits one here)
+    // The account's AI-training switch is off for this user
     expect(body).toEqual({
       signedIn: true,
       managedGeneration: true,
@@ -171,42 +163,22 @@ describe("/capabilities", () => {
     expect(calls).toHaveLength(0);
   });
 
-  test("reports the user's AI-training consent from the store", async () => {
+  test("reports the account's AI-training switch from the user's claims", async () => {
     const body = await (
       await probe(
-        signedInAs("user-1"),
+        signedInAs("user-1", { id: "ws-user-1", slug: "user-1" }, true),
         makeBilling().billing,
         "pro",
-        makeStore(true),
       )
     ).json();
     expect(body.aiTrainingConsent).toBe(true);
-  });
-
-  test("a consent lookup failure defaults to off, never blocking the probe", async () => {
-    const failing: Store = {
-      async getConsent() {
-        throw new Error("db down");
-      },
-    };
-    const body = await (
-      await probe(signedInAs("user-1"), makeBilling().billing, "free", failing)
-    ).json();
-    expect(body.managedGeneration).toBe(true);
-    expect(body.aiTrainingConsent).toBe(false);
   });
 
   test("a token without a personal workspace asks for re-auth (no balance, no workspace)", async () => {
     const { billing, calls } = makeBilling();
     const tierCalls: string[] = [];
     const body = await (
-      await probe(
-        signedInAs("user-1", null),
-        billing,
-        "pro",
-        undefined,
-        tierCalls,
-      )
+      await probe(signedInAs("user-1", null), billing, "pro", tierCalls)
     ).json();
     expect(body).toEqual({
       signedIn: true,
@@ -220,18 +192,6 @@ describe("/capabilities", () => {
   test("no re-auth hint for a user off the whitelist, even without a workspace", async () => {
     const body = await (await probe(signedInAs("stranger", null))).json();
     expect(body).toEqual({ signedIn: true, managedGeneration: false });
-  });
-
-  test("consent stays per user, keyed on the user id", async () => {
-    const seen: string[] = [];
-    const store: Store = {
-      async getConsent(userId) {
-        seen.push(userId);
-        return true;
-      },
-    };
-    await probe(signedInAs("user-1"), makeBilling().billing, "free", store);
-    expect(seen).toEqual(["user-1"]);
   });
 
   test("managed false when signed out", async () => {
@@ -259,7 +219,6 @@ describe("/capabilities", () => {
           signedInAs("user-1"),
           makeBilling().billing,
           "pro",
-          undefined,
           [],
           NOT_FUNDED,
           fundingCalls,
@@ -277,7 +236,6 @@ describe("/capabilities", () => {
           signedInAs("user-1"),
           makeBilling(0.5).billing,
           "free",
-          undefined,
           [],
           FUNDED,
           fundingCalls,
@@ -300,7 +258,6 @@ describe("/capabilities", () => {
           signedInAs("user-1"),
           makeBilling(0.5).billing,
           "free",
-          undefined,
           [],
           {
             billingAccountId: "acct-1",
@@ -328,7 +285,6 @@ describe("/capabilities", () => {
           signedInAs("user-1"),
           makeBilling(0.25).billing,
           "free",
-          makeStore(true),
           [],
           NOT_FUNDED,
         )
@@ -349,7 +305,6 @@ describe("/capabilities", () => {
           signedInAs("user-1"),
           makeBilling(0).billing,
           "free",
-          undefined,
           [],
           NOT_FUNDED,
           [],
@@ -372,7 +327,6 @@ describe("/capabilities", () => {
             signedInAs("user-1"),
             makeBilling(0).billing,
             "free",
-            undefined,
             [],
             NOT_FUNDED,
             [],
@@ -390,7 +344,6 @@ describe("/capabilities", () => {
           signedInAs("user-1"),
           makeBilling(null).billing,
           "free",
-          undefined,
           [],
           NOT_FUNDED,
         )
@@ -410,7 +363,6 @@ describe("/capabilities", () => {
           signedInAs("user-1"),
           makeBilling().billing,
           "free",
-          undefined,
           [],
           new Error("aether down"),
         )
@@ -425,7 +377,6 @@ describe("/capabilities", () => {
         signedInAs("stranger"),
         makeBilling().billing,
         "free",
-        undefined,
         [],
         FUNDED,
         fundingCalls,
@@ -434,7 +385,6 @@ describe("/capabilities", () => {
         signedInAs("user-1", null),
         makeBilling().billing,
         "free",
-        undefined,
         [],
         FUNDED,
         fundingCalls,

@@ -3,62 +3,40 @@ import { describe, expect, test } from "bun:test";
 import { Elysia } from "elysia";
 
 import { createConsentRoute } from "./consent";
-import { AI_TRAINING_CONSENT_VERSION } from "./sampleStore";
 
-type Events = NonNullable<Parameters<typeof createConsentRoute>[0]["events"]>;
-type Authenticate = Parameters<typeof createConsentRoute>[0]["authenticate"];
-type Store = Parameters<typeof createConsentRoute>[0]["store"];
+type Deps = Parameters<typeof createConsentRoute>[0];
+type Authenticate = Deps["authenticate"];
+type SetConsent = NonNullable<Deps["setConsent"]>;
 
-/** An events stub that records every emitted event. */
-const makeEvents = () => {
-  const emitted: {
-    type: string;
-    data: Record<string, unknown>;
-    subject?: string;
-    correlationId?: string;
-  }[] = [];
-  const events: Events = {
-    async emit(event) {
-      emitted.push(event);
-      return undefined;
-    },
+/** A ledger stub that records each write with the token it carried */
+const makeLedger = () => {
+  const calls: { token: string; granted: boolean }[] = [];
+  const setConsent: SetConsent = async (token, granted) => {
+    calls.push({ token, granted });
   };
-  return { events, emitted };
+  return { setConsent, calls };
 };
-
-/** A store stub that records each setConsent call. */
-const makeStore = () => {
-  const calls: { userId: string; consent: boolean }[] = [];
-  const store: Store = {
-    async setConsent(userId, consent) {
-      calls.push({ userId, consent });
-    },
-  };
-  return { store, calls };
-};
-
-type ForwardConsent = NonNullable<
-  Parameters<typeof createConsentRoute>[0]["forwardConsent"]
->;
 
 interface Overrides {
   authenticate?: Authenticate;
-  store?: Store;
-  events?: Events;
-  forwardConsent?: ForwardConsent;
+  /** `null` leaves the ledger unconfigured */
+  setConsent?: SetConsent | null;
 }
+
+const BEARER = { authorization: "Bearer tok-123" };
 
 const makeApp = (overrides: Overrides = {}) => {
   const app = new Elysia().use(
     createConsentRoute({
       authenticate:
         overrides.authenticate ?? (async () => ({ userId: "user-1" })),
-      store: overrides.store ?? makeStore().store,
-      events: overrides.events,
-      forwardConsent: overrides.forwardConsent,
+      setConsent:
+        overrides.setConsent === null
+          ? undefined
+          : (overrides.setConsent ?? makeLedger().setConsent),
     }),
   );
-  return (body: unknown, headers: Record<string, string> = {}) =>
+  return (body: unknown, headers: Record<string, string> = BEARER) =>
     app.handle(
       new Request("http://test/consent", {
         method: "POST",
@@ -69,113 +47,73 @@ const makeApp = (overrides: Overrides = {}) => {
 };
 
 describe("POST /consent", () => {
-  test("records a grant and returns the new state", async () => {
-    const { store, calls } = makeStore();
-    const res = await makeApp({ store })({ consent: true });
+  test("records a grant in the ledger with the caller's token", async () => {
+    const { setConsent, calls } = makeLedger();
+    const res = await makeApp({ setConsent })({ consent: true });
 
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ consent: true });
-    expect(calls).toEqual([{ userId: "user-1", consent: true }]);
+    expect(calls).toEqual([{ token: "tok-123", granted: true }]);
   });
 
   test("records a withdrawal", async () => {
-    const { store, calls } = makeStore();
-    const res = await makeApp({ store })({ consent: false });
+    const { setConsent, calls } = makeLedger();
+    const res = await makeApp({ setConsent })({ consent: false });
 
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ consent: false });
-    expect(calls).toEqual([{ userId: "user-1", consent: false }]);
+    expect(calls).toEqual([{ token: "tok-123", granted: false }]);
   });
 
-  test("emits an immutable consent-change audit event with the user, state, and terms version", async () => {
-    const { events, emitted } = makeEvents();
-    await makeApp({ events })({ consent: true });
-
-    expect(emitted).toHaveLength(1);
-    expect(emitted[0]).toMatchObject({
-      type: "facet.user.consent_changed",
-      subject: "user-1",
-      data: {
-        userId: "user-1",
-        consent: true,
-        version: AI_TRAINING_CONSENT_VERSION,
-      },
-    });
-  });
-
-  test("rejects a non-boolean consent value without touching the store", async () => {
-    const { store, calls } = makeStore();
-    const res = await makeApp({ store })({ consent: "yes" });
+  test("rejects a non-boolean consent value without writing", async () => {
+    const { setConsent, calls } = makeLedger();
+    const res = await makeApp({ setConsent })({ consent: "yes" });
 
     expect(res.status).toBe(400);
     expect(calls).toHaveLength(0);
   });
 
-  test("rejects an unauthenticated request, recording nothing", async () => {
-    const { store, calls } = makeStore();
-    const { events, emitted } = makeEvents();
+  test("rejects an unauthenticated request, writing nothing", async () => {
+    const { setConsent, calls } = makeLedger();
     const res = await makeApp({
       authenticate: async () => null,
-      store,
-      events,
+      setConsent,
     })({ consent: true });
 
     expect(res.status).toBe(401);
     expect(calls).toHaveLength(0);
-    expect(emitted).toHaveLength(0);
   });
 
-  test("a store failure is a 500 and emits no audit event", async () => {
-    const { events, emitted } = makeEvents();
-    const failing: Store = {
-      async setConsent() {
-        throw new Error("db down");
+  test("a failing authenticate is a 401, never a 500", async () => {
+    const res = await makeApp({
+      authenticate: async () => {
+        throw new Error("idp down");
       },
-    };
-    const res = await makeApp({ store: failing, events })({ consent: true });
+    })({ consent: true });
+
+    expect(res.status).toBe(401);
+  });
+
+  test("a ledger failure is a 500 with a generic message, so the toggle reverts", async () => {
+    const res = await makeApp({
+      setConsent: async () => {
+        throw new Error("ledger down");
+      },
+    })({ consent: true });
 
     expect(res.status).toBe(500);
-    expect(emitted).toHaveLength(0);
+    const body = (await res.json()) as { error: string };
+    expect(body.error).toBe("Could not update the setting. Please try again.");
+    expect(body.error).not.toContain("ledger");
   });
 
-  test("forwards the decision to the central ledger with the caller's token", async () => {
-    const forwarded: { token: string; granted: boolean }[] = [];
-    const forwardConsent: ForwardConsent = async (token, granted) => {
-      forwarded.push({ token, granted });
-    };
-    const res = await makeApp({ forwardConsent })(
-      { consent: true },
-      { authorization: "Bearer tok-123" },
+  test("an unconfigured ledger is a 503 with a generic message", async () => {
+    const res = await makeApp({ setConsent: null })({ consent: true });
+
+    expect(res.status).toBe(503);
+    const body = (await res.json()) as { error: string };
+    expect(body.error).toBe(
+      "This setting is temporarily unavailable. Please try again later.",
     );
-
-    expect(res.status).toBe(200);
-    expect(forwarded).toEqual([{ token: "tok-123", granted: true }]);
-  });
-
-  test("a central-forward failure never fails the toggle (local write already stands)", async () => {
-    const { store, calls } = makeStore();
-    const forwardConsent: ForwardConsent = async () => {
-      throw new Error("ledger down");
-    };
-    const res = await makeApp({ store, forwardConsent })(
-      { consent: false },
-      { authorization: "Bearer tok-123" },
-    );
-
-    expect(res.status).toBe(200);
-    expect(calls).toEqual([{ userId: "user-1", consent: false }]);
-  });
-
-  test("an audit-sink failure never fails the toggle (the choice is already persisted)", async () => {
-    const { store, calls } = makeStore();
-    const events: Events = {
-      async emit() {
-        throw new Error("bus down");
-      },
-    };
-    const res = await makeApp({ store, events })({ consent: true });
-
-    expect(res.status).toBe(200);
-    expect(calls).toEqual([{ userId: "user-1", consent: true }]);
   });
 });

@@ -1,44 +1,31 @@
 import { Elysia } from "elysia";
 
-import { AI_TRAINING_CONSENT_VERSION } from "lib/routes/sampleStore";
-
-import type { SampleStore } from "lib/routes/sampleStore";
-import type { GenerationEvents } from "lib/routes/telemetry";
+import { readBearerToken } from "lib/auth/authenticateUser";
 
 /**
- * POST /consent - set the caller's opt-in for AI training data.
+ * POST /consent - set the caller's "Help improve Omni's AI" switch.
  *
- * This is the switch behind the consented generation-sample dataset: with it on,
- * `/generate` retains the user's prompt and final code as training/eval data;
- * with it off, nothing is stored and everything previously stored for the user
- * is deleted (the store does the erasure). It spends no money and touches only
- * the caller's own record.
+ * The switch is an Omni account setting shared by every Omni product, recorded
+ * in the platform consent ledger (omni-api). Facet's account menu keeps its
+ * toggle as a shortcut to it: this route writes the ledger with the caller's
+ * own access token and stores nothing locally. The ledger is the only record,
+ * so a failed write is a 500 and the client reverts the toggle. Facet itself no
+ * longer keeps prompts or results; the AI gateway decides what to keep from the
+ * account claim the ledger feeds.
  *
- * Unlike `/disposition`, this route is authenticated: consent is a per-user
- * setting, so an unauthenticated request is refused rather than silently
- * recording consent against no one. The body is a single boolean; the store
- * upserts the user's row, so a brand-new user can opt in on their first call
+ * Unlike `/disposition`, this route is authenticated: the switch belongs to an
+ * account, so an unauthenticated request is refused rather than recording a
+ * decision against no one. The body is a single boolean
  */
 
 interface ConsentDeps {
   authenticate: (request: Request) => Promise<{ userId: string } | null>;
-  /** Persistence for the consent flag (and the erase-on-withdrawal it triggers). */
-  store: Pick<SampleStore, "setConsent">;
   /**
-   * Audit sink. Each grant or withdrawal emits an immutable
-   * `facet.user.consent_changed` event (user, new state, terms version), the
-   * append-only record that lets us demonstrate consent for the period data was
-   * retained (GDPR Art. 7). Best-effort: a sink failure is logged but never
-   * fails the user's toggle
+   * Record the decision in the platform consent ledger for the user the access
+   * token identifies. Absent when the ledger is not configured, in which case
+   * the route answers 503
    */
-  events?: GenerationEvents;
-  /**
-   * Forward the decision to the central consent ledger (omni-api), so it is
-   * recorded fleet-wide and reflected on other surfaces (e.g. the account hub).
-   * Best-effort: a failure is logged but never fails the user's toggle, since
-   * the local write above is already the capture-gate (and erased on withdrawal)
-   */
-  forwardConsent?: (accessToken: string, granted: boolean) => Promise<void>;
+  setConsent?: (accessToken: string, granted: boolean) => Promise<void>;
 }
 
 interface ConsentBody {
@@ -49,6 +36,8 @@ interface ConsentBody {
 const MESSAGES = {
   badInput: "Missing or invalid consent value.",
   unauthorized: "Sign in to change this setting.",
+  unavailable:
+    "This setting is temporarily unavailable. Please try again later.",
   failed: "Could not update the setting. Please try again.",
 } as const;
 
@@ -67,62 +56,34 @@ export const createConsentRoute = (deps: ConsentDeps) =>
       return { error: MESSAGES.badInput };
     }
 
-    // 2. consent is per-user: an unauthenticated request has no one to record
-    // it against, so it is refused (this is the one AI route that requires auth)
+    // 2. the switch belongs to an account: an unauthenticated request has no
+    // one to record it against, so it is refused
     const identity = await deps.authenticate(request).catch(() => null);
-    if (!identity) {
+    const accessToken = readBearerToken(request);
+    if (!identity || !accessToken) {
       set.status = 401;
       return { error: MESSAGES.unauthorized };
     }
 
-    // 3. persist the choice (and, on withdrawal, erase prior samples)
-    try {
-      await deps.store.setConsent(identity.userId, input.consent);
-    } catch (err) {
-      logFailure(err instanceof Error ? err.message : "unknown error");
-      set.status = 500;
-      return { error: MESSAGES.failed };
+    // 3. without the ledger there is nowhere to record the decision
+    if (!deps.setConsent) {
+      set.status = 503;
+      return { error: MESSAGES.unavailable };
     }
 
-    // 4. forward to the central ledger so the decision is recorded fleet-wide
-    // and other surfaces (e.g. the account hub) reflect it. Best-effort: the
-    // local write above already took effect (incl. erasure on withdrawal), so a
-    // failure here only risks a transient cross-surface mismatch the next change
-    // resolves, never the user's own setting
-    const accessToken = request.headers
-      .get("authorization")
-      ?.split("Bearer ")[1];
-    if (accessToken && deps.forwardConsent) {
-      try {
-        await deps.forwardConsent(accessToken, input.consent);
-      } catch (err) {
-        logFailure(
-          `central consent forward failed: ${
-            err instanceof Error ? err.message : "unknown error"
-          }`,
-        );
-      }
-    }
-
-    // 5. record the change in the append-only audit stream. Awaited so the
-    // record has the best chance of landing, but a sink failure never fails the
-    // toggle: the user's choice is already persisted and is the live record
+    // 4. record the decision in the ledger, the only place it lives. A failure
+    // is reported so the client reverts the toggle instead of showing a state
+    // that was never saved
     try {
-      await deps.events?.emit({
-        type: "facet.user.consent_changed",
-        data: {
-          userId: identity.userId,
-          consent: input.consent,
-          version: AI_TRAINING_CONSENT_VERSION,
-        },
-        subject: identity.userId,
-      });
+      await deps.setConsent(accessToken, input.consent);
     } catch (err) {
       logFailure(
-        `consent audit event failed: ${
+        `consent ledger write failed: ${
           err instanceof Error ? err.message : "unknown error"
         }`,
       );
+      set.status = 500;
+      return { error: MESSAGES.failed };
     }
 
     return { consent: input.consent };

@@ -2,7 +2,13 @@ import { describe, expect, test } from "bun:test";
 
 import { OMNI_CLAIMS_NAMESPACE } from "@omnidotdev/providers";
 
-import { authenticateUser, resolvePersonalWorkspace } from "./authenticateUser";
+import {
+  AI_TRAINING_CLAIM,
+  authenticateUser,
+  readBearerToken,
+  resolveAiTrainingConsent,
+  resolvePersonalWorkspace,
+} from "./authenticateUser";
 
 import type { UserInfoClaims } from "@omnidotdev/providers";
 
@@ -97,6 +103,49 @@ describe("resolvePersonalWorkspace", () => {
     expect(resolvePersonalWorkspace(userinfo("nope"))).toBeNull();
     expect(
       resolvePersonalWorkspace(userinfo([null, 7, { ...PERSONAL, id: "" }])),
+    ).toBeNull();
+  });
+});
+
+describe("resolveAiTrainingConsent", () => {
+  const withClaim = (value: unknown): UserInfoClaims =>
+    ({ sub: "user-1", [AI_TRAINING_CLAIM]: value }) as UserInfoClaims;
+
+  test("reads the namespaced account claim key", () => {
+    expect(AI_TRAINING_CLAIM).toBe(
+      "https://manifold.omni.dev/@omni/claims/ai_training",
+    );
+  });
+
+  test("true only when the claim is exactly true", () => {
+    expect(resolveAiTrainingConsent(withClaim(true))).toBe(true);
+  });
+
+  test("off when the claim is absent, false, or not a boolean", () => {
+    expect(resolveAiTrainingConsent(userinfo())).toBe(false);
+    expect(resolveAiTrainingConsent(withClaim(false))).toBe(false);
+    expect(resolveAiTrainingConsent(withClaim("true"))).toBe(false);
+    expect(resolveAiTrainingConsent(withClaim(1))).toBe(false);
+  });
+});
+
+describe("readBearerToken", () => {
+  test("returns the token of a bearer header, any scheme case", () => {
+    expect(
+      readBearerToken(requestWith({ authorization: "Bearer tok-1" })),
+    ).toBe("tok-1");
+    expect(
+      readBearerToken(requestWith({ authorization: "bearer tok-2" })),
+    ).toBe("tok-2");
+  });
+
+  test("null without a header, for another scheme, or an empty token", () => {
+    expect(readBearerToken(requestWith())).toBeNull();
+    expect(
+      readBearerToken(requestWith({ authorization: "Basic abc123" })),
+    ).toBeNull();
+    expect(
+      readBearerToken(requestWith({ authorization: "Bearer   " })),
     ).toBeNull();
   });
 });
