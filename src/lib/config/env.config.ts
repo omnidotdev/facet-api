@@ -22,13 +22,17 @@ export const DATABASE_URL = env.DATABASE_URL;
 export const AUTH_BASE_URL = env.AUTH_BASE_URL ?? "https://localhost:8000";
 /**
  * Audiences a Gatekeeper JWT access token must name (comma-separated),
- * defaulting to this API's own (see lib/auth/accessToken). Ignored for any
- * other identity provider
+ * defaulting to this API's own
  */
-export const AUTH_AUDIENCE = env.AUTH_AUDIENCE;
+export const AUTH_AUDIENCE = env.AUTH_AUDIENCE || "https://api.facet.omni.dev";
 /**
- * `log` (default) accepts a Gatekeeper JWT for another audience and logs it,
- * `enforce` refuses it
+ * Gatekeeper client ids (comma-separated) an opaque access token must come
+ * from; unset accepts any client
+ */
+export const AUTH_CLIENT_IDS = env.AUTH_CLIENT_IDS;
+/**
+ * `log` (default when unset) accepts a token for another audience or client
+ * and logs it, `enforce` refuses it
  */
 export const AUTH_AUDIENCE_MODE = env.AUTH_AUDIENCE_MODE;
 export const GRAPHQL_MAX_COMPLEXITY_COST = env.GRAPHQL_MAX_COMPLEXITY_COST;

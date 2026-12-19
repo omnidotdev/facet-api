@@ -2,4 +2,4 @@
 "@omnidotdev/facet-api": patch
 ---
 
-Requests signed in through another Omni product, or through a third-party app approved for another product, are now refused.
+Facet now records requests made with sign-in tokens issued for other apps. Nothing is refused yet.

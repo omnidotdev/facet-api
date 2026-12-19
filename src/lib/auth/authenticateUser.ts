@@ -1,9 +1,35 @@
-import { extractOrgClaims } from "@omnidotdev/providers";
+import {
+  createAccessTokenVerifier,
+  extractOrgClaims,
+  resolveAccessTokenMode,
+} from "@omnidotdev/providers";
 
-import { resolveUserToken } from "lib/auth/accessToken";
-import { AUTH_BASE_URL } from "lib/config/env.config";
+import {
+  AUTH_AUDIENCE,
+  AUTH_AUDIENCE_MODE,
+  AUTH_BASE_URL,
+  AUTH_CLIENT_IDS,
+} from "lib/config/env.config";
 
-import type { UserInfoClaims } from "@omnidotdev/providers";
+import type {
+  AccessTokenVerifier,
+  UserInfoClaims,
+} from "@omnidotdev/providers";
+
+/**
+ * The bearer token check shared by the GraphQL API and the managed AI routes:
+ * a JWT must be minted for this API (its own audience), an opaque token is
+ * checked through userinfo and, when client ids are set, must come from
+ * facet-app's client. Claims are cached per token for 30 seconds, with a 5
+ * minute grace while the identity provider cannot answer. In `log` mode (the
+ * default) a token refused only by that policy is still accepted and logged
+ */
+export const accessTokenVerifier = createAccessTokenVerifier({
+  authBaseUrl: AUTH_BASE_URL,
+  audience: AUTH_AUDIENCE,
+  clientIds: AUTH_CLIENT_IDS,
+  mode: resolveAccessTokenMode(AUTH_AUDIENCE_MODE),
+});
 
 /**
  * The signed-in user's personal workspace: the Omni organization Gatekeeper
@@ -67,44 +93,49 @@ export const resolvePersonalWorkspace = (
  *
  * A browser user authenticates to the fleet with a Better Auth / Gatekeeper
  * access token sent as `Authorization: Bearer <token>`. The token is resolved
- * through the same check as the GraphQL authentication plugin (see
- * lib/auth/accessToken): a JWT is verified locally via the Gatekeeper JWKS and
- * must be minted for this API, then every token is validated against the
+ * through the same verifier as the GraphQL authentication plugin
+ * (`accessTokenVerifier`): a JWT is verified locally via the Gatekeeper JWKS
+ * and must be minted for this API, then every token is validated against the
  * userinfo endpoint, so the managed path uses the fleet's real mechanism rather
- * than a bespoke scheme. The userinfo
- * response also names the user's personal workspace (see
- * `resolvePersonalWorkspace`).
+ * than a bespoke scheme. The userinfo response also names the user's personal
+ * workspace (see `resolvePersonalWorkspace`).
  *
  * Returns null for any missing, malformed, or unverifiable credential so the
  * caller can answer a generic 401 without leaking why
+ * @param verifier - Bearer token verifier
  */
-export const authenticateUser: Authenticate = async (request) => {
-  const header = request.headers.get("authorization");
-  if (!header) return null;
+export const createAuthenticateUser =
+  (verifier: AccessTokenVerifier): Authenticate =>
+  async (request) => {
+    const header = request.headers.get("authorization");
+    if (!header) return null;
 
-  const [scheme, ...rest] = header.split(" ");
-  if (!scheme || scheme.toLowerCase() !== "bearer") return null;
+    const [scheme, ...rest] = header.split(" ");
+    if (!scheme || scheme.toLowerCase() !== "bearer") return null;
 
-  const token = rest.join(" ").trim();
-  if (!token) return null;
+    const token = rest.join(" ").trim();
+    if (!token) return null;
 
-  if (!AUTH_BASE_URL) return null;
+    if (!AUTH_BASE_URL) return null;
 
-  try {
-    const claims = await resolveUserToken(token);
+    try {
+      const { claims } = await verifier.verify(token);
 
-    if (!claims?.sub) return null;
+      if (!claims?.sub) return null;
 
-    return {
-      userId: claims.sub,
-      personalWorkspace: resolvePersonalWorkspace(claims),
-    };
-  } catch (err) {
-    console.error(
-      `[generate] identity resolution failed: ${
-        err instanceof Error ? err.message : "unknown error"
-      }`,
-    );
-    return null;
-  }
-};
+      return {
+        userId: claims.sub,
+        personalWorkspace: resolvePersonalWorkspace(claims),
+      };
+    } catch (err) {
+      console.error(
+        `[generate] identity resolution failed: ${
+          err instanceof Error ? err.message : "unknown error"
+        }`,
+      );
+      return null;
+    }
+  };
+
+/** Resolve the signed-in Omni identity for a request with the server's verifier */
+export const authenticateUser = createAuthenticateUser(accessTokenVerifier);
