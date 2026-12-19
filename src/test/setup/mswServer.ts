@@ -19,11 +19,11 @@ export const TEST_USER = {
  * Test key pair for JWT signing/verification.
  * Generated once and reused for all tests.
  */
-const testKeyPair = await generateKeyPair("RS256");
+const testKeyPair = await generateKeyPair("EdDSA", { crv: "Ed25519" });
 const testPublicJwk = await exportJWK(testKeyPair.publicKey);
 testPublicJwk.kid = "test-key-id";
 testPublicJwk.use = "sig";
-testPublicJwk.alg = "RS256";
+testPublicJwk.alg = "EdDSA";
 
 /**
  * Generate a valid test JWT.
@@ -34,7 +34,7 @@ export const generateTestToken = async (
   const now = Math.floor(Date.now() / 1000);
 
   return new SignJWT(claims)
-    .setProtectedHeader({ alg: "RS256", kid: "test-key-id" })
+    .setProtectedHeader({ alg: "EdDSA", kid: "test-key-id" })
     .setIssuer(AUTH_BASE_URL)
     .setIssuedAt(now)
     .setExpirationTime(now + 3600)

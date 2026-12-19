@@ -17,6 +17,7 @@ import {
   accessJwt,
   idToken,
   opaqueToken,
+  rs256Jwt,
   userinfoState,
   verifierFor,
 } from "test/util/accessTokens";
@@ -262,5 +263,40 @@ describe("access token policy on the managed AI routes", () => {
 
     expect((await authenticate(bearer(token)))?.userId).toBe("user-1");
     expect(await quietly(() => authenticate(bearer(unknown)))).toBeNull();
+  });
+  test("refuses a JWT signed with anything but EdDSA, Gatekeeper's algorithm", async () => {
+    const token = await rs256Jwt(AUDIENCE);
+
+    for (const mode of ["log", "enforce"] as const) {
+      const authenticate = createAuthenticateUser(verifierFor(mode).verifier);
+      expect(await quietly(() => authenticate(bearer(token)))).toBeNull();
+    }
+  });
+
+  test("enforce mode with no client ids refuses opaque tokens and says so at boot", async () => {
+    const token = opaqueToken("opaque-no-client-ids", FACET_APP_CLIENT);
+    const { verifier, errors } = verifierFor("enforce", undefined, null);
+    const authenticate = createAuthenticateUser(verifier);
+
+    expect(errors.some((message) => message.includes("AUTH_CLIENT_IDS"))).toBe(
+      true,
+    );
+    expect(await quietly(() => authenticate(bearer(token)))).toBeNull();
+    // A JWT minted for this API is still accepted
+    expect(
+      (await authenticate(bearer(await accessJwt(AUDIENCE))))?.userId,
+    ).toBe("user-1");
+  });
+
+  test("log mode with no client ids accepts an opaque token with a warning", async () => {
+    const token = opaqueToken("opaque-log-no-client-ids", FACET_APP_CLIENT);
+    const { verifier, warnings } = verifierFor("log", undefined, null);
+
+    expect(
+      (await createAuthenticateUser(verifier)(bearer(token)))?.userId,
+    ).toBe("user-1");
+    expect(
+      warnings.some((message) => message.includes("AUTH_CLIENT_IDS")),
+    ).toBe(true);
   });
 });
