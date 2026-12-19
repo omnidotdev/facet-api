@@ -1,5 +1,6 @@
-import { extractOrgClaims, resolveAccessToken } from "@omnidotdev/providers";
+import { extractOrgClaims } from "@omnidotdev/providers";
 
+import { resolveUserToken } from "lib/auth/accessToken";
 import { AUTH_BASE_URL } from "lib/config/env.config";
 
 import type { UserInfoClaims } from "@omnidotdev/providers";
@@ -66,11 +67,11 @@ export const resolvePersonalWorkspace = (
  *
  * A browser user authenticates to the fleet with a Better Auth / Gatekeeper
  * access token sent as `Authorization: Bearer <token>`. The token is resolved
- * through the shared provider helper, which verifies a JWT locally via the
- * Gatekeeper JWKS (and enriches it from userinfo) or validates an opaque token
- * against the userinfo endpoint. This mirrors the GraphQL authentication plugin
- * in this service and arbor-api's `resolveUserFromToken`, so the managed path
- * uses the fleet's real mechanism rather than a bespoke scheme. The userinfo
+ * through the same check as the GraphQL authentication plugin (see
+ * lib/auth/accessToken): a JWT is verified locally via the Gatekeeper JWKS and
+ * must be minted for this API, then every token is validated against the
+ * userinfo endpoint, so the managed path uses the fleet's real mechanism rather
+ * than a bespoke scheme. The userinfo
  * response also names the user's personal workspace (see
  * `resolvePersonalWorkspace`).
  *
@@ -90,10 +91,7 @@ export const authenticateUser: Authenticate = async (request) => {
   if (!AUTH_BASE_URL) return null;
 
   try {
-    const claims = await resolveAccessToken(token, {
-      authBaseUrl: AUTH_BASE_URL,
-      userinfoUrl: `${AUTH_BASE_URL}/oauth2/userinfo`,
-    });
+    const claims = await resolveUserToken(token);
 
     if (!claims?.sub) return null;
 

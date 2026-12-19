@@ -1,41 +1,12 @@
 import { useGenericAuth } from "@envelop/generic-auth";
-import { resolveAccessToken } from "@omnidotdev/providers";
-import { QueryClient } from "@tanstack/query-core";
-import ms from "ms";
+import { AuthenticationError } from "@omnidotdev/providers";
 
-import { fetchWithOutageGrace } from "lib/auth/userInfoOutage";
-import { AUTH_BASE_URL } from "lib/config/env.config";
+import { resolveUserToken } from "lib/auth/accessToken";
 import { userTable } from "lib/db/schema";
 
 import type { ResolveUserFn } from "@envelop/generic-auth";
 import type { InsertUser, SelectUser } from "lib/db/schema";
 import type { GraphQLContext } from "lib/graphql/createGraphqlContext";
-
-class AuthenticationError extends Error {
-  readonly code: string;
-
-  constructor(message: string, code: string) {
-    super(message);
-    this.name = "AuthenticationError";
-    this.code = code;
-  }
-}
-
-/**
- * Caches each token's userinfo claims for 30 seconds, so a token the IDP stops
- * honoring (expired, or revoked at sign-out) stops resolving within that
- * window. `gcTime` drops unused entries after a minute; on a server TanStack
- * Query otherwise keeps them for the life of the process.
- */
-const queryClient = new QueryClient({
-  defaultOptions: {
-    queries: {
-      retry: false,
-      staleTime: ms("30s"),
-      gcTime: ms("1m"),
-    },
-  },
-});
 
 /**
  * Validate user session and resolve user if successful.
@@ -56,18 +27,9 @@ const resolveUser: ResolveUserFn<SelectUser, GraphQLContext> = async (ctx) => {
       );
     }
 
-    // Resolve token (JWT or opaque) into user claims via providers. fetchQuery
-    // honors staleTime, so a token is re-checked at most 30 seconds after its
-    // last check; ensureQueryData returns any cached claims regardless, and on
-    // a server they are never garbage collected by default
-    const claims = await fetchWithOutageGrace(queryClient, {
-      queryKey: ["UserInfo", { accessToken }],
-      queryFn: () =>
-        resolveAccessToken(accessToken, {
-          authBaseUrl: AUTH_BASE_URL!,
-          userinfoUrl: `${AUTH_BASE_URL}/oauth2/userinfo`,
-        }),
-    });
+    // Resolve the token into user claims: a JWT must be minted for this API, an
+    // opaque token is checked by userinfo (see lib/auth/accessToken)
+    const claims = await resolveUserToken(accessToken);
 
     if (!claims) {
       if (process.env.PROTECT_ROUTES !== "true") return null;

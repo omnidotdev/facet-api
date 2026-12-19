@@ -20,6 +20,17 @@ export const PORT = env.PORT ?? 4000;
 export const HOST = env.HOST ?? "0.0.0.0";
 export const DATABASE_URL = env.DATABASE_URL;
 export const AUTH_BASE_URL = env.AUTH_BASE_URL ?? "https://localhost:8000";
+/**
+ * Audiences a Gatekeeper JWT access token must name (comma-separated),
+ * defaulting to this API's own (see lib/auth/accessToken). Ignored for any
+ * other identity provider
+ */
+export const AUTH_AUDIENCE = env.AUTH_AUDIENCE;
+/**
+ * `log` (default) accepts a Gatekeeper JWT for another audience and logs it,
+ * `enforce` refuses it
+ */
+export const AUTH_AUDIENCE_MODE = env.AUTH_AUDIENCE_MODE;
 export const GRAPHQL_MAX_COMPLEXITY_COST = env.GRAPHQL_MAX_COMPLEXITY_COST;
 export const CORS_ALLOWED_ORIGINS = env.CORS_ALLOWED_ORIGINS;
 /**
