@@ -23,3 +23,26 @@ export const clientIp = (request: Request): string =>
     headers: request.headers,
     trustedProxyHops: TRUSTED_PROXY_HOPS,
   });
+
+/** The part of a Bun server the key needs */
+interface SocketSource {
+  requestIP(request: Request): { address: string } | null;
+}
+
+/**
+ * The global rate limiter's bucket key: the same client address, falling back
+ * to the socket address for a request with no `x-forwarded-for` (an in-cluster
+ * call). Keying on the socket address alone would put every caller behind the
+ * ingress in one bucket
+ * @param request - The request
+ * @param server - The server, for the socket address fallback
+ */
+export const rateLimitKey = (
+  request: Request,
+  server: SocketSource | null | undefined,
+): string =>
+  clientIpKey({
+    headers: request.headers,
+    socketIp: server?.requestIP(request)?.address,
+    trustedProxyHops: TRUSTED_PROXY_HOPS,
+  });
