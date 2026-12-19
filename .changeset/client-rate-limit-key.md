@@ -2,4 +2,4 @@
 "@omnidotdev/facet-api": patch
 ---
 
-Callers no longer share one overall rate limit: it now applies per client address the proxy recorded.
+Rate limits now apply per client instead of being shared by everyone behind the proxy, counting IPv6 addresses by their /64 network.
