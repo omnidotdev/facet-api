@@ -227,6 +227,24 @@ describe("access token policy on the managed AI routes", () => {
     ).toBeNull();
   });
 
+  test("logs an opaque token whose userinfo names no client in log mode and refuses it in enforce mode", async () => {
+    const token = opaqueToken("opaque-no-azp", null);
+
+    const log = verifierFor("log");
+    expect(
+      (await createAuthenticateUser(log.verifier)(bearer(token)))?.userId,
+    ).toBe("user-1");
+    expect(log.warnings).toHaveLength(1);
+    expect(log.warnings[0]).toContain("INVALID_TOKEN_CLIENT");
+
+    const enforce = verifierFor("enforce");
+    expect(
+      await quietly(() =>
+        createAuthenticateUser(enforce.verifier)(bearer(token)),
+      ),
+    ).toBeNull();
+  });
+
   test("a userinfo outage keeps a recently verified token and refuses an unknown one", async () => {
     const token = opaqueToken("opaque-outage", FACET_APP_CLIENT);
     const unknown = opaqueToken("opaque-unknown-outage", FACET_APP_CLIENT);

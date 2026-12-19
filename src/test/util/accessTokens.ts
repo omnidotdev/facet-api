@@ -17,7 +17,7 @@ import type { JWTPayload } from "jose";
 
 export const ISSUER = "https://identity.test";
 /** This API's audience (the production default) */
-export const AUDIENCE = AUTH_AUDIENCE;
+export const AUDIENCE = AUTH_AUDIENCE[0] as string;
 /** facet-app's Gatekeeper client (public PKCE, web and desktop) */
 export const FACET_APP_CLIENT = "e5ae6c967aa2049e1fd7f905a7786244";
 
@@ -69,19 +69,32 @@ export const accessJwt = (audience: string, azp = FACET_APP_CLIENT) =>
 /** An ID token: audience is the client id, no scope */
 export const idToken = () => signToken({ aud: FACET_APP_CLIENT, nonce: "n" });
 
-/** An opaque token userinfo attributes to the given client */
-export const opaqueToken = (token: string, azp: string): string => {
-  userinfoClaims.set(token, { sub: "user-1", azp } as UserInfoClaims);
+/**
+ * An opaque token userinfo attributes to the given client, or to none (no
+ * `azp`, as before Gatekeeper sent it) when `azp` is null
+ */
+export const opaqueToken = (token: string, azp: string | null): string => {
+  userinfoClaims.set(token, {
+    sub: "user-1",
+    ...(azp === null ? {} : { azp }),
+  } as UserInfoClaims);
 
   return token;
 };
 
-/** A verifier with this API's policy in the given mode, recording warnings */
-export const verifierFor = (mode: AccessTokenMode) => {
+/**
+ * A verifier with this API's policy in the given mode, recording warnings
+ * @param mode - Policy mode
+ * @param audience - Accepted audiences (defaults to this API's)
+ */
+export const verifierFor = (
+  mode: AccessTokenMode,
+  audience: string[] = AUTH_AUDIENCE,
+) => {
   const warnings: string[] = [];
   const verifier = createAccessTokenVerifier({
     authBaseUrl: ISSUER,
-    audience: AUDIENCE,
+    audience,
     clientIds: FACET_APP_CLIENT,
     mode,
     jwks,
