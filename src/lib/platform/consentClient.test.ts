@@ -25,15 +25,6 @@ const okResponse = () =>
   });
 
 describe("createPlatformConsentClient", () => {
-  test("is a no-op with no endpoint (never calls fetch)", async () => {
-    const calls = stubFetch(okResponse());
-    const client = createPlatformConsentClient(undefined);
-
-    await client.setConsent("tok", true);
-
-    expect(calls).toHaveLength(0);
-  });
-
   test("posts the setConsent mutation with the bearer token and ai_training input", async () => {
     const calls = stubFetch(okResponse());
     const client = createPlatformConsentClient("https://api.test/graphql");

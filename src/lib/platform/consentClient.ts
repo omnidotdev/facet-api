@@ -1,22 +1,22 @@
 /**
  * Client for the Omni platform GraphQL API (omni-api) consent mutation.
  *
- * omni-api owns the fleet-wide, per-purpose consent ledger: a current-state
+ * omni-api owns the per-purpose consent ledger: a current-state
  * `consent_record` plus an append-only `consent_event` audit log (GDPR Art. 7).
- * Facet forwards each AI-training opt-in change the user makes in Studio here,
- * so the decision is recorded centrally and reflected across the fleet (e.g. the
- * account hub's preference center), while Facet keeps its own user row as the
- * local capture-gate projection.
+ * The `ai_training` purpose is the account-wide "Help improve Omni's AI"
+ * switch, shared by every Omni product. Each decision is carried onto the
+ * user's Gatekeeper account, which emits it as the `ai_training` claim that
+ * Facet reads back (see `resolveAiTrainingConsent`) and that the AI gateway
+ * checks before keeping anything. Facet stores no copy of its own.
  *
  * The call is made server-side (no CORS) and carries the signed-in user's own
  * Gatekeeper access token, which omni-api resolves (via the userinfo endpoint)
- * to the same subject Facet keys consent on. Forwarding is best-effort at the
- * call site: the user's choice is already persisted locally and is never blocked
- * on the central write succeeding.
+ * to the user the decision belongs to. The ledger is the only record, so a
+ * failed write throws and the caller reports it to the user.
  */
 
-/** The platform consent purpose Facet's AI-training toggle maps to. */
-export const AI_TRAINING_PURPOSE_KEY = "ai_training";
+/** The platform consent purpose behind the account-wide AI-training switch. */
+const AI_TRAINING_PURPOSE_KEY = "ai_training";
 
 /** The source recorded on the central audit event for a Facet-origin change. */
 const CONSENT_SOURCE = "facet";
@@ -32,24 +32,17 @@ const SET_CONSENT_MUTATION = `
 
 interface PlatformConsentClient {
   /**
-   * Forward one AI-training consent change to the central ledger for the user
-   * the access token identifies. Resolves on success; throws on any non-success
-   * so the caller can log it (the local decision still stands)
+   * Record one AI-training consent change in the ledger for the user the
+   * access token identifies. Resolves on success; throws on any non-success
    */
   setConsent: (accessToken: string, granted: boolean) => Promise<void>;
 }
 
-/**
- * Build a platform consent client for the given omni-api GraphQL endpoint. With
- * no endpoint (local/dev, where there is no central ledger) every call is a
- * no-op, so the caller never has to branch on configuration
- */
+/** Build a platform consent client for the given omni-api GraphQL endpoint */
 export const createPlatformConsentClient = (
-  endpoint: string | undefined,
+  endpoint: string,
 ): PlatformConsentClient => ({
   async setConsent(accessToken, granted) {
-    if (!endpoint) return;
-
     const response = await fetch(endpoint, {
       method: "POST",
       headers: {
