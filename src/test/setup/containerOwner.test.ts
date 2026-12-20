@@ -4,6 +4,7 @@ import {
   currentOwner,
   isOrphanedContainer,
   ownerLabels,
+  publishedLoopbackPort,
 } from "./containerOwner";
 
 import type { ContainerOwner, ListedContainer } from "./containerOwner";
@@ -134,5 +135,19 @@ describe("isOrphanedContainer", () => {
 
   it("keeps a running container with only the older pid label", () => {
     expect(isOrphanedContainer(pidOnly("running"), self, dead)).toBe(false);
+  });
+});
+
+describe("publishedLoopbackPort", () => {
+  it("reads the loopback port Docker published", () => {
+    expect(publishedLoopbackPort("127.0.0.1:49153\n")).toBe("49153");
+  });
+
+  it("refuses a port published on any other interface", () => {
+    expect(publishedLoopbackPort("0.0.0.0:49153\n[::]:49153\n")).toBeNull();
+  });
+
+  it("refuses when nothing is published", () => {
+    expect(publishedLoopbackPort("")).toBeNull();
   });
 });

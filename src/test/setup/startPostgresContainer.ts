@@ -7,6 +7,7 @@ import {
   currentOwner,
   isOrphanedContainer,
   ownerLabels,
+  publishedLoopbackPort,
 } from "./containerOwner";
 
 /**
@@ -25,34 +26,14 @@ const POSTGRES_IMAGE = "postgres:16-alpine";
 const POSTGRES_USER = "test";
 const POSTGRES_PASSWORD = "test";
 const POSTGRES_DB = "facet_api_test";
-// Per-run container name and port so concurrent test runs (this repo and other
-// services on the same machine) never collide on a fixed name or on port 54320.
-// With `--network host` the container binds the port directly on the host, so a
-// free port per run is what keeps parallel runs isolated.
-// Removal goes by the container ID that `docker run -d` prints, except when
-// docker run fails, before an ID exists
+// Per-run container name so concurrent test runs (this repo and other services
+// on the same machine) never collide on a fixed name. Removal goes by the
+// container ID that `docker run -d` prints, except when docker run fails,
+// before an ID exists. Docker picks each run's host port while binding it
+// (`-p 127.0.0.1::5432`), so runs never share a port either
 const RUN_ID = `${process.pid}-${crypto.randomUUID().replaceAll("-", "").slice(0, 12)}`;
 const CONTAINER_NAME = `facet-api-test-postgres-${RUN_ID}`;
 
-/**
- * Pick a port nothing is listening on. With `--network host` the container
- * binds it directly on the host, so a free port per run keeps concurrent runs
- * (this repo in another worktree, or other services) isolated
- */
-const findFreePort = (): number => {
-  const probe = Bun.listen({
-    hostname: "127.0.0.1",
-    port: 0,
-    socket: { data: () => {} },
-  });
-  const { port } = probe;
-
-  probe.stop(true);
-
-  return port;
-};
-
-const POSTGRES_PORT = String(findFreePort());
 
 interface PostgresContainer {
   getConnectionUri: () => string;
@@ -79,12 +60,14 @@ const waitForPostgres = async (
         "exec",
         containerName,
         "pg_isready",
+        "-h",
+        "127.0.0.1",
         "-U",
         POSTGRES_USER,
         "-d",
         POSTGRES_DB,
         "-p",
-        POSTGRES_PORT,
+        "5432",
       ],
     });
 
@@ -103,12 +86,14 @@ const waitForPostgres = async (
         "exec",
         containerName,
         "psql",
+        "-h",
+        "127.0.0.1",
         "-U",
         POSTGRES_USER,
         "-d",
         POSTGRES_DB,
         "-p",
-        POSTGRES_PORT,
+        "5432",
         "-c",
         "SELECT 1",
       ],
@@ -202,11 +187,25 @@ export const cleanupOrphanedContainers = async (): Promise<void> => {
 };
 
 /**
+ * Fail fast when this run's container is not running. A container that died
+ * (its port taken, a crash) must stop the run, never leave the tests to reach
+ * some other database
+ */
+const assertRunning = (containerId: string): void => {
+  const result = Bun.spawnSync({
+    cmd: ["docker", "inspect", "-f", "{{.State.Running}}", containerId],
+  });
+  if (result.stdout.toString().trim() !== "true") {
+    throw new Error(`Test Postgres container ${containerId} is not running`);
+  }
+};
+
+/**
  * Start a PostgreSQL container for testing using Docker directly.
- * Uses host networking to avoid Docker port mapping issues.
+ * Publishes its port on loopback only, at a port Docker picks.
  */
 export const startPostgresContainer = async (): Promise<PostgresContainer> => {
-  // Start the container with host networking
+  // Start the container, publishing Postgres on loopback
   const startResult = Bun.spawnSync({
     cmd: [
       "docker",
@@ -217,8 +216,8 @@ export const startPostgresContainer = async (): Promise<PostgresContainer> => {
       ...Object.entries(ownerLabels(CONTAINER_LABEL, currentOwner())).flatMap(
         ([key, value]) => ["--label", `${key}=${value}`],
       ),
-      "--network",
-      "host",
+      "-p",
+      "127.0.0.1::5432",
       "-e",
       `POSTGRES_USER=${POSTGRES_USER}`,
       "-e",
@@ -227,15 +226,7 @@ export const startPostgresContainer = async (): Promise<PostgresContainer> => {
       `POSTGRES_DB=${POSTGRES_DB}`,
       "-e",
       "POSTGRES_HOST_AUTH_METHOD=trust",
-      "-e",
-      `PGPORT=${POSTGRES_PORT}`,
       POSTGRES_IMAGE,
-      "-c",
-      `port=${POSTGRES_PORT}`,
-      // Host networking binds the host's interfaces and the server trusts every
-      // connection, so listen on loopback only, never the LAN
-      "-c",
-      "listen_addresses=127.0.0.1",
     ],
   });
 
@@ -274,7 +265,19 @@ export const startPostgresContainer = async (): Promise<PostgresContainer> => {
     stdio: ["ignore", "ignore", "ignore"],
   }).unref();
 
-  const connectionUri = `postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@127.0.0.1:${POSTGRES_PORT}/${POSTGRES_DB}`;
+  // The port Docker bound for this container, in the same step that published
+  // it, so the tests reach this run's database and no other
+  const port = publishedLoopbackPort(
+    Bun.spawnSync({
+      cmd: ["docker", "port", containerId, "5432/tcp"],
+    }).stdout.toString(),
+  );
+  if (!port) {
+    Bun.spawnSync({ cmd: ["docker", "rm", "-f", containerId] });
+    throw new Error(`No loopback port published for container ${containerId}`);
+  }
+
+  const connectionUri = `postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@127.0.0.1:${port}/${POSTGRES_DB}`;
 
   // Tracked before the wait, so a start that never becomes ready is still
   // torn down
@@ -286,7 +289,9 @@ export const startPostgresContainer = async (): Promise<PostgresContainer> => {
   };
 
   // Wait for PostgreSQL to be ready
+  assertRunning(containerId);
   await waitForPostgres(containerId);
+  assertRunning(containerId);
 
   return container;
 };

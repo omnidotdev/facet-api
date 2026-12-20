@@ -104,3 +104,19 @@ export const isOrphanedContainer = (
 
   return !isProcessAlive(pid);
 };
+
+/**
+ * The host port Docker published a container port on, read from `docker port`
+ * output, on loopback only. Null when there is none, so a caller never falls
+ * back to a port that is not this container's
+ */
+export const publishedLoopbackPort = (
+  dockerPortOutput: string,
+): string | null => {
+  for (const line of dockerPortOutput.split("\n")) {
+    const port = line.trim().match(/^127\.0\.0\.1:(\d+)$/)?.[1];
+    if (port) return port;
+  }
+
+  return null;
+};
