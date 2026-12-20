@@ -307,9 +307,10 @@ describe("access token policy on the managed AI routes", () => {
   test("carries the account AI-training claim from the verified userinfo", async () => {
     const { verifier } = verifierFor("enforce");
 
-    const optedIn = await accessJwt(AUDIENCE);
+    const optedIn = opaqueToken("opaque-ai-opted-in", FACET_APP_CLIENT);
     userinfoClaims.set(optedIn, {
       sub: "user-1",
+      azp: FACET_APP_CLIENT,
       [AI_TRAINING_CLAIM]: true,
     } as UserInfoClaims);
     expect(
@@ -317,7 +318,7 @@ describe("access token policy on the managed AI routes", () => {
         ?.aiTrainingConsent,
     ).toBe(true);
 
-    const undecided = await accessJwt(AUDIENCE);
+    const undecided = opaqueToken("opaque-ai-undecided", FACET_APP_CLIENT);
     expect(
       (await createAuthenticateUser(verifier)(bearer(undecided)))
         ?.aiTrainingConsent,
