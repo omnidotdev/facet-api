@@ -29,7 +29,10 @@ const NOT_FUNDED: WorkspaceFunding = {
   cardVerified: false,
 };
 
-/** Resolve the signed-in user from a `x-test-user` header (absent is signed out) */
+/**
+ * Resolve the signed-in user from a `x-test-user` header (absent is signed out).
+ * `x-test-ai-training: 1` marks an account that turned on Help improve Omni's AI
+ */
 const authenticate: Deps["authenticate"] = async (request) => {
   const userId = request.headers.get("x-test-user");
   if (!userId) return null;
@@ -39,7 +42,7 @@ const authenticate: Deps["authenticate"] = async (request) => {
     personalWorkspace: noWorkspace
       ? null
       : { id: `ws-${userId}`, slug: userId },
-    aiTrainingConsent: false,
+    aiTrainingConsent: request.headers.get("x-test-ai-training") === "1",
   };
 };
 
@@ -183,7 +186,21 @@ describe("POST /generations", () => {
     expect(app.provisionCalls).toHaveLength(1);
   });
 
-  test("hands the caller's token to the worker in memory, never storing it", async () => {
+  test("hands an opted-in caller's token to the worker in memory, never storing it", async () => {
+    const app = makeApp();
+
+    const res = await app.enqueue({ prompt: "a 10mm cube" }, undefined, {
+      authorization: "Bearer user-tok",
+      "x-test-ai-training": "1",
+    });
+
+    expect(res.status).toBe(202);
+    const { job } = await res.json();
+    expect(JSON.stringify(app.rows)).not.toContain("user-tok");
+    expect(app.tokenHandoff.take(job.id)).toBe("user-tok");
+  });
+
+  test("hands over no token when the account has not opted in", async () => {
     const app = makeApp();
 
     const res = await app.enqueue({ prompt: "a 10mm cube" }, undefined, {
@@ -192,8 +209,7 @@ describe("POST /generations", () => {
 
     expect(res.status).toBe(202);
     const { job } = await res.json();
-    expect(JSON.stringify(app.rows)).not.toContain("user-tok");
-    expect(app.tokenHandoff.take(job.id)).toBe("user-tok");
+    expect(app.tokenHandoff.take(job.id)).toBeUndefined();
   });
 
   test("hands over nothing when the request carries no bearer token", async () => {

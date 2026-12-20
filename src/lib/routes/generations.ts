@@ -1,6 +1,5 @@
 import { Elysia } from "elysia";
 
-import { readBearerToken } from "lib/auth/authenticateUser";
 import { getAiConfig } from "lib/config/ai.config";
 import { clientIp } from "lib/routes/clientIp";
 import {
@@ -8,7 +7,10 @@ import {
   isQueueable,
   parseGenerationRequest,
 } from "lib/routes/generationCore";
-import { resolveManagedAccess } from "lib/routes/managedAccess";
+import {
+  resolveManagedAccess,
+  trainingUserToken,
+} from "lib/routes/managedAccess";
 
 import type { RateLimiter } from "lib/cost/rateLimit";
 import type { SelectGenerationJob } from "lib/db/schema";
@@ -158,7 +160,8 @@ export const createGenerationsRoute = (deps: GenerationsDeps) => {
           set.status = 429;
           return errorBody("tooManyJobs");
         }
-        const userToken = readBearerToken(request);
+        // only an opted-in account's token is handed to the worker
+        const userToken = trainingUserToken(access, request);
         if (userToken) deps.tokenHandoff?.put(result.job.id, userToken);
         deps.onEnqueued?.();
         set.status = 202;

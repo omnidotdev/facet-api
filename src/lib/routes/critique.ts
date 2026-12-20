@@ -1,6 +1,5 @@
 import { Elysia } from "elysia";
 
-import { readBearerToken } from "lib/auth/authenticateUser";
 import { chargedCall } from "lib/billing/generationRefunds";
 import { getAiConfig } from "lib/config/ai.config";
 import { clientIp } from "lib/routes/clientIp";
@@ -9,6 +8,7 @@ import {
   classifyUpstreamFailure,
   recordFreeSpend,
   resolveManagedAccess,
+  trainingUserToken,
 } from "lib/routes/managedAccess";
 import { resolveGenerationId } from "lib/routes/telemetry";
 
@@ -220,9 +220,9 @@ export const createCritiqueRoute = (deps: CritiqueDeps) =>
       set.status = 503;
       return errorBody("unavailable");
     }
-    // a signed-in user's own token rides along so the gateway can honor their
-    // account's AI-training switch (never logged)
-    const userToken = grant ? readBearerToken(request) : null;
+    // a signed-in user's own token rides along only when their account has
+    // Help improve Omni's AI turned on (never logged)
+    const userToken = grant ? trainingUserToken(grant, request) : null;
 
     // 4. build the multimodal critique turn (text + the render)
     const content: SynapseContentBlock[] = [

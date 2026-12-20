@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 
 import { createSpendBreaker } from "@omnidotdev/providers";
 
-import { recordFreeSpend } from "./managedAccess";
+import { recordFreeSpend, trainingUserToken } from "./managedAccess";
 
 type Grant = Parameters<typeof recordFreeSpend>[1];
 
@@ -12,6 +12,23 @@ const grant = (isPayingCustomer: boolean): Grant => ({
   workspaceId: "ws-user-1",
   apiKey: "sk-scoped-user-1",
   isPayingCustomer,
+  aiTrainingConsent: false,
+});
+
+describe("trainingUserToken", () => {
+  const request = new Request("https://facet.test/generate", {
+    headers: { authorization: "Bearer user-tok" },
+  });
+
+  test("returns the bearer token of an opted-in account", () => {
+    expect(
+      trainingUserToken({ ...grant(true), aiTrainingConsent: true }, request),
+    ).toBe("user-tok");
+  });
+
+  test("returns nothing for an account that has not opted in", () => {
+    expect(trainingUserToken(grant(true), request)).toBeNull();
+  });
 });
 
 describe("recordFreeSpend (the belt-and-braces breaker)", () => {

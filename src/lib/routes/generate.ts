@@ -1,6 +1,5 @@
 import { Elysia } from "elysia";
 
-import { readBearerToken } from "lib/auth/authenticateUser";
 import { refundReturnedAnswer } from "lib/billing/answerRefunds";
 import { getAiConfig } from "lib/config/ai.config";
 import { clientIp } from "lib/routes/clientIp";
@@ -9,7 +8,10 @@ import {
   parseGenerationRequest,
   runGeneration,
 } from "lib/routes/generationCore";
-import { resolveManagedAccess } from "lib/routes/managedAccess";
+import {
+  resolveManagedAccess,
+  trainingUserToken,
+} from "lib/routes/managedAccess";
 import { resolveGenerationId } from "lib/routes/telemetry";
 
 import type { RateLimiter } from "lib/cost/rateLimit";
@@ -98,9 +100,9 @@ export const createGenerateRoute = (deps: GenerateDeps) =>
           set.status = access.status;
           return errorBody(access.reason);
         }
-        // the signed-in user's own token rides along so the gateway can honor
-        // their account's AI-training switch
-        const userToken = readBearerToken(request);
+        // the signed-in user's own token rides along only when their account
+        // has Help improve Omni's AI turned on
+        const userToken = trainingUserToken(access, request);
         auth = { grant: access, ...(userToken ? { userToken } : {}) };
       }
 

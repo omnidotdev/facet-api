@@ -92,12 +92,14 @@ const makeProvisioner = () => {
 
 /**
  * Build an authenticate stub. A signed-in identity defaults to a personal
- * workspace `ws-<userId>`; pass `personalWorkspace: null` for a user without one
+ * workspace `ws-<userId>`; pass `personalWorkspace: null` for a user without one.
+ * The account's AI-training switch is off unless `aiTrainingConsent: true`
  */
 const makeAuthenticator = (
   identity: {
     userId: string;
     personalWorkspace?: { id: string; slug: string } | null;
+    aiTrainingConsent?: boolean;
   } | null,
 ) => {
   const authenticate: Authenticate = async () =>
@@ -107,7 +109,7 @@ const makeAuthenticator = (
         identity.personalWorkspace === undefined
           ? { id: `ws-${identity.userId}`, slug: identity.userId }
           : identity.personalWorkspace,
-      aiTrainingConsent: false,
+      aiTrainingConsent: identity.aiTrainingConsent === true,
     };
   return { authenticate };
 };
@@ -203,18 +205,35 @@ afterEach(() => {
 });
 
 describe("createCritiqueRoute", () => {
-  test("a managed critique forwards the caller's bearer token", async () => {
+  test("a managed critique forwards the bearer token of an opted-in account", async () => {
     const { caller, calls } = makeCaller(VERDICT);
-    const res = await makeApp({ caller })(OK_BODY, {
+    const authenticate = makeAuthenticator({
+      userId: "user-1",
+      aiTrainingConsent: true,
+    }).authenticate;
+    const res = await makeApp({ caller, authenticate })(OK_BODY, {
       authorization: "Bearer user-tok",
     });
     expect(res.status).toBe(200);
     expect(calls.map((call) => call.userToken)).toEqual(["user-tok"]);
   });
 
+  test("a managed critique forwards no token when the account has not opted in", async () => {
+    const { caller, calls } = makeCaller(VERDICT);
+    const res = await makeApp({ caller })(OK_BODY, {
+      authorization: "Bearer user-tok",
+    });
+    expect(res.status).toBe(200);
+    expect(calls.map((call) => call.userToken)).toEqual([undefined]);
+  });
+
   test("a BYOK critique forwards no token", async () => {
     const { caller, calls } = makeCaller(VERDICT);
-    const res = await makeApp({ caller })(
+    const authenticate = makeAuthenticator({
+      userId: "user-1",
+      aiTrainingConsent: true,
+    }).authenticate;
+    const res = await makeApp({ caller, authenticate })(
       { ...OK_BODY, byokKey: "sk-byok" },
       { authorization: "Bearer user-tok" },
     );

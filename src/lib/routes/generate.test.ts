@@ -111,12 +111,14 @@ const makeProvisioner = () => {
 /**
  * Build an authenticate stub that records how many times it ran. A signed-in
  * identity defaults to a personal workspace `ws-<userId>`; pass
- * `personalWorkspace: null` for a user without one
+ * `personalWorkspace: null` for a user without one. The account's AI-training
+ * switch is off unless `aiTrainingConsent: true`
  */
 const makeAuthenticator = (
   identity: {
     userId: string;
     personalWorkspace?: { id: string; slug: string } | null;
+    aiTrainingConsent?: boolean;
   } | null,
 ) => {
   const calls: { count: number } = { count: 0 };
@@ -129,7 +131,7 @@ const makeAuthenticator = (
           identity.personalWorkspace === undefined
             ? { id: `ws-${identity.userId}`, slug: identity.userId }
             : identity.personalWorkspace,
-        aiTrainingConsent: false,
+        aiTrainingConsent: identity.aiTrainingConsent === true,
       }
     );
   };
@@ -1039,9 +1041,15 @@ describe("POST /generate", () => {
       return { caller, tokens };
     };
 
+    /** A signed-in user who turned on Help improve Omni's AI */
+    const optedIn = makeAuthenticator({
+      userId: "user-1",
+      aiTrainingConsent: true,
+    }).authenticate;
+
     test("a managed generation forwards the caller's bearer token", async () => {
       const { caller, tokens } = tokenCaller();
-      const request = makeApp({ caller });
+      const request = makeApp({ caller, authenticate: optedIn });
 
       const res = await request(
         { prompt: "a 10mm cube" },
@@ -1052,9 +1060,22 @@ describe("POST /generate", () => {
       expect(tokens).toEqual(["user-tok"]);
     });
 
-    test("an edit forwards no token, so it is never kept for training", async () => {
+    test("forwards no token when the account has not opted in", async () => {
       const { caller, tokens } = tokenCaller();
       const request = makeApp({ caller });
+
+      const res = await request(
+        { prompt: "a 10mm cube" },
+        { authorization: "Bearer user-tok" },
+      );
+
+      expect(res.status).toBe(200);
+      expect(tokens).toEqual([undefined]);
+    });
+
+    test("an edit forwards no token, so it is never kept for training", async () => {
+      const { caller, tokens } = tokenCaller();
+      const request = makeApp({ caller, authenticate: optedIn });
 
       const res = await request(
         { prompt: "make it taller", edit: { code: "return cube(10);" } },
@@ -1067,7 +1088,7 @@ describe("POST /generate", () => {
 
     test("a repair of an edit forwards no token either", async () => {
       const { caller, tokens } = tokenCaller();
-      const request = makeApp({ caller });
+      const request = makeApp({ caller, authenticate: optedIn });
 
       const res = await request(
         {
@@ -1085,7 +1106,7 @@ describe("POST /generate", () => {
 
     test("a repair or refine forwards the token", async () => {
       const { caller, tokens } = tokenCaller();
-      const request = makeApp({ caller });
+      const request = makeApp({ caller, authenticate: optedIn });
 
       await request(
         {
@@ -1108,7 +1129,7 @@ describe("POST /generate", () => {
 
     test("a BYOK generation forwards no token", async () => {
       const { caller, tokens } = tokenCaller();
-      const request = makeApp({ caller });
+      const request = makeApp({ caller, authenticate: optedIn });
 
       const res = await request(
         { prompt: "a 10mm cube", byokKey: "sk-byok" },

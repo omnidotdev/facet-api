@@ -187,6 +187,8 @@ export const createGenerationWorker = (
             workspaceId: job.workspaceId,
             apiKey: key.apiKey,
             isPayingCustomer: job.isPayingCustomer,
+            // a token is handed over only for an opted-in account
+            aiTrainingConsent: userToken !== undefined,
           },
           ...(userToken ? { userToken } : {}),
         },
