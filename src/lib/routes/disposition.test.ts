@@ -127,11 +127,15 @@ describe("POST /disposition", () => {
   test("429 when the per-IP rate limit is exceeded", async () => {
     const rateLimiter = createRateLimiter({ windowMs: 60_000, max: 1 });
     const request = makeApp({ rateLimiter });
-    const headers = { "cf-connecting-ip": "9.9.9.9" };
+    const headers = { "x-forwarded-for": "9.9.9.9" };
     const body = { generationId: "gen-5", disposition: "kept" };
 
     expect((await request(body, headers)).status).toBe(200);
     expect((await request(body, headers)).status).toBe(429);
+    // A client-written entry left of the ingress's gets no fresh bucket
+    expect(
+      (await request(body, { "x-forwarded-for": "1.2.3.4, 9.9.9.9" })).status,
+    ).toBe(429);
   });
 
   test("the response never carries a prompt, code, or key", async () => {

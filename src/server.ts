@@ -46,6 +46,7 @@ import { createGenerationWorker } from "lib/jobs/generationWorker";
 import { createPlatformConsentClient } from "lib/platform/consentClient";
 import { billing, events } from "lib/providers";
 import { createCapabilitiesRoute } from "lib/routes/capabilities";
+import { rateLimitKey } from "lib/routes/clientIp";
 import { createConsentRoute } from "lib/routes/consent";
 import { createCritiqueRoute } from "lib/routes/critique";
 import { createDispositionRoute } from "lib/routes/disposition";
@@ -229,6 +230,8 @@ const app = new Elysia({
     rateLimit({
       max: 100,
       duration: 60_000,
+      // the real client address, not the ingress's (see rateLimitKey)
+      generator: (request, server) => rateLimitKey(request, server),
     }),
   )
   // health check endpoint

@@ -1,8 +1,32 @@
-import { describe, expect, test } from "bun:test";
+import {
+  afterEach,
+  describe,
+  expect,
+  setSystemTime,
+  spyOn,
+  test,
+} from "bun:test";
 
-import { OMNI_CLAIMS_NAMESPACE } from "@omnidotdev/providers";
+import {
+  OMNI_CLAIMS_NAMESPACE,
+  resolveAccessTokenMode,
+} from "@omnidotdev/providers";
+import {
+  AUDIENCE,
+  FACET_APP_CLIENT,
+  accessJwt,
+  idToken,
+  opaqueToken,
+  rs256Jwt,
+  userinfoState,
+  verifierFor,
+} from "test/util/accessTokens";
 
-import { authenticateUser, resolvePersonalWorkspace } from "./authenticateUser";
+import {
+  authenticateUser,
+  createAuthenticateUser,
+  resolvePersonalWorkspace,
+} from "./authenticateUser";
 
 import type { UserInfoClaims } from "@omnidotdev/providers";
 
@@ -98,5 +122,181 @@ describe("resolvePersonalWorkspace", () => {
     expect(
       resolvePersonalWorkspace(userinfo([null, 7, { ...PERSONAL, id: "" }])),
     ).toBeNull();
+  });
+});
+
+describe("access token policy on the managed AI routes", () => {
+  const bearer = (token: string) =>
+    requestWith({ authorization: `Bearer ${token}` });
+
+  afterEach(() => {
+    userinfoState.down = false;
+    setSystemTime();
+  });
+
+  /** Mute the routes' failure log, which a refused token writes */
+  const quietly = async <T>(run: () => Promise<T>): Promise<T> => {
+    const error = spyOn(console, "error").mockImplementation(() => {});
+    try {
+      return await run();
+    } finally {
+      error.mockRestore();
+    }
+  };
+
+  test("the mode is log when AUTH_AUDIENCE_MODE is unset", () => {
+    const warn = spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      expect(resolveAccessTokenMode(undefined)).toBe("log");
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  test("accepts a JWT minted for this API in both modes", async () => {
+    const token = await accessJwt(AUDIENCE);
+
+    for (const mode of ["log", "enforce"] as const) {
+      const { verifier, warnings } = verifierFor(mode);
+      const user = await createAuthenticateUser(verifier)(bearer(token));
+
+      expect(user?.userId).toBe("user-1");
+      expect(warnings).toEqual([]);
+    }
+  });
+
+  for (const [kind, audience] of [
+    ["another API", "https://api.keystone.omni.dev"],
+    ["an MCP client", "https://mcp.runa.omni.dev"],
+  ] as const) {
+    test(`logs a JWT minted for ${kind} in log mode and refuses it in enforce mode`, async () => {
+      const token = await accessJwt(audience, "other-client");
+
+      const log = verifierFor("log");
+      expect(
+        (await createAuthenticateUser(log.verifier)(bearer(token)))?.userId,
+      ).toBe("user-1");
+      expect(log.warnings).toHaveLength(1);
+      expect(log.warnings[0]).toContain("INVALID_TOKEN_AUDIENCE");
+      expect(log.warnings[0]).toContain(audience);
+
+      const enforce = verifierFor("enforce");
+      expect(
+        await quietly(() =>
+          createAuthenticateUser(enforce.verifier)(bearer(token)),
+        ),
+      ).toBeNull();
+    });
+  }
+
+  test("accepts an opaque token from facet-app in enforce mode", async () => {
+    const token = opaqueToken("opaque-facet-app", FACET_APP_CLIENT);
+    const { verifier, warnings } = verifierFor("enforce");
+
+    expect(
+      (await createAuthenticateUser(verifier)(bearer(token)))?.userId,
+    ).toBe("user-1");
+    expect(warnings).toEqual([]);
+  });
+
+  test("logs an opaque token from another client in log mode and refuses it in enforce mode", async () => {
+    const token = opaqueToken("opaque-other-client", "keystone-client");
+
+    const log = verifierFor("log");
+    expect(
+      (await createAuthenticateUser(log.verifier)(bearer(token)))?.userId,
+    ).toBe("user-1");
+    expect(log.warnings).toHaveLength(1);
+    expect(log.warnings[0]).toContain("INVALID_TOKEN_CLIENT");
+    expect(log.warnings[0]).toContain("keystone-client");
+
+    const enforce = verifierFor("enforce");
+    expect(
+      await quietly(() =>
+        createAuthenticateUser(enforce.verifier)(bearer(token)),
+      ),
+    ).toBeNull();
+  });
+
+  test("refuses an ID token", async () => {
+    const { verifier } = verifierFor("enforce");
+
+    expect(
+      await quietly(async () =>
+        createAuthenticateUser(verifier)(bearer(await idToken())),
+      ),
+    ).toBeNull();
+  });
+
+  test("logs an opaque token whose userinfo names no client in log mode and refuses it in enforce mode", async () => {
+    const token = opaqueToken("opaque-no-azp", null);
+
+    const log = verifierFor("log");
+    expect(
+      (await createAuthenticateUser(log.verifier)(bearer(token)))?.userId,
+    ).toBe("user-1");
+    expect(log.warnings).toHaveLength(1);
+    expect(log.warnings[0]).toContain("INVALID_TOKEN_CLIENT");
+
+    const enforce = verifierFor("enforce");
+    expect(
+      await quietly(() =>
+        createAuthenticateUser(enforce.verifier)(bearer(token)),
+      ),
+    ).toBeNull();
+  });
+
+  test("a userinfo outage keeps a recently verified token and refuses an unknown one", async () => {
+    const token = opaqueToken("opaque-outage", FACET_APP_CLIENT);
+    const unknown = opaqueToken("opaque-unknown-outage", FACET_APP_CLIENT);
+    const authenticate = createAuthenticateUser(
+      verifierFor("enforce").verifier,
+    );
+    const start = Date.now();
+
+    expect((await authenticate(bearer(token)))?.userId).toBe("user-1");
+
+    // userinfo goes down past the 30 second cache: the token's last verified
+    // claims carry it through, while a token never verified is refused
+    userinfoState.down = true;
+    setSystemTime(new Date(start + 31_000));
+
+    expect((await authenticate(bearer(token)))?.userId).toBe("user-1");
+    expect(await quietly(() => authenticate(bearer(unknown)))).toBeNull();
+  });
+  test("refuses a JWT signed with anything but EdDSA, Gatekeeper's algorithm", async () => {
+    const token = await rs256Jwt(AUDIENCE);
+
+    for (const mode of ["log", "enforce"] as const) {
+      const authenticate = createAuthenticateUser(verifierFor(mode).verifier);
+      expect(await quietly(() => authenticate(bearer(token)))).toBeNull();
+    }
+  });
+
+  test("enforce mode with no client ids refuses opaque tokens and says so at boot", async () => {
+    const token = opaqueToken("opaque-no-client-ids", FACET_APP_CLIENT);
+    const { verifier, errors } = verifierFor("enforce", undefined, null);
+    const authenticate = createAuthenticateUser(verifier);
+
+    expect(errors.some((message) => message.includes("AUTH_CLIENT_IDS"))).toBe(
+      true,
+    );
+    expect(await quietly(() => authenticate(bearer(token)))).toBeNull();
+    // A JWT minted for this API is still accepted
+    expect(
+      (await authenticate(bearer(await accessJwt(AUDIENCE))))?.userId,
+    ).toBe("user-1");
+  });
+
+  test("log mode with no client ids accepts an opaque token with a warning", async () => {
+    const token = opaqueToken("opaque-log-no-client-ids", FACET_APP_CLIENT);
+    const { verifier, warnings } = verifierFor("log", undefined, null);
+
+    expect(
+      (await createAuthenticateUser(verifier)(bearer(token)))?.userId,
+    ).toBe("user-1");
+    expect(
+      warnings.some((message) => message.includes("AUTH_CLIENT_IDS")),
+    ).toBe(true);
   });
 });
