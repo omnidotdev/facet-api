@@ -1,4 +1,4 @@
-import { logSafeError } from "lib/logging/logSafeError";
+import describeError from "lib/logging/describeError";
 
 import type { GenerationChargeStore } from "lib/billing/generationChargeStore";
 import type {
@@ -38,7 +38,7 @@ export const refundReturnedAnswer = async (
     if (!call) return false;
     return await deps.refunds.refund(answer.workspaceId, [call], reason);
   } catch (err) {
-    logFailure(`answer refund failed: ${logSafeError(err)}`);
+    logFailure(`answer refund failed: ${describeError(err)}`);
     return false;
   }
 };

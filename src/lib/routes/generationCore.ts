@@ -1,7 +1,7 @@
 import { refundReturnedAnswer } from "lib/billing/answerRefunds";
 import { chargedCall } from "lib/billing/generationRefunds";
 import { getAiConfig } from "lib/config/ai.config";
-import { logSafeError } from "lib/logging/logSafeError";
+import describeError from "lib/logging/describeError";
 import {
   buildEditMessages,
   buildRefineMessages,
@@ -29,7 +29,6 @@ import type { GenerationJobKind } from "lib/db/schema";
 import type { AnswerReading, UnusableKind } from "lib/routes/answerReading";
 import type { ErrorReason } from "lib/routes/errorCodes";
 import type { ManagedGrant } from "lib/routes/managedAccess";
-import type { SampleStore } from "lib/routes/sampleStore";
 import type { GenerationEvents } from "lib/routes/telemetry";
 import type { callSynapse } from "lib/synapse/client";
 
@@ -38,9 +37,11 @@ import type { callSynapse } from "lib/synapse/client";
  * the background job worker so both do exactly the same thing: build the
  * grounded conversation, call Synapse, record non-paying spend, read the code
  * out of the reply (asking once more when the answer cannot be used), refund
- * what the user cannot use, emit usage telemetry, and capture a consented
- * sample. Gating (auth, payment, breaker, rate limit, caps) happens before this,
- * in the route that accepts the request
+ * what the user cannot use, and emit usage telemetry. Facet keeps no prompt or
+ * result for AI training: the gateway does that for users who opted in on their
+ * Omni account, read from the user token passed with each call. Gating (auth,
+ * payment, breaker, rate limit, caps) happens before this, in the route that
+ * accepts the request
  */
 
 /** Generic, user-safe messages. Technical detail is logged server-side only. */
@@ -283,25 +284,22 @@ export interface GenerationCoreDeps extends AnswerRefundDeps {
    * the prompt or code). Fire-and-forget: a failure never affects the result
    */
   events?: GenerationEvents;
-  /**
-   * Optional consented-sample store. A successful managed generation persists
-   * the prompt and final code as AI training/eval data, but ONLY for a
-   * signed-in user who has opted in (the store enforces the consent gate).
-   * Fire-and-forget: a failure never affects the result
-   */
-  samples?: Pick<SampleStore, "capture">;
 }
 
-/** Who pays for a call: the caller's own key, or a granted managed key */
-export type GenerationAuth = { byokKey: string } | { grant: ManagedGrant };
+/**
+ * Who pays for a call (the caller's own key, or a granted managed key), plus
+ * the signed-in user's own access token when there is one, forwarded to the
+ * gateway so it can honor the account's AI-training switch. Never stored or
+ * logged
+ */
+export type GenerationAuth = ({ byokKey: string } | { grant: ManagedGrant }) & {
+  userToken?: string;
+};
 
 /** How a generation ended: the code, or the status and reason to report */
 type GenerationOutcome =
   | { ok: true; code: string }
   | { ok: false; status: number; reason: GenerateReason };
-
-const errorText = (err: unknown) =>
-  err instanceof Error ? err.message : "unknown error";
 
 /** Model calls per generation: the first answer, and one more when it cannot be used */
 const MAX_ANSWER_ATTEMPTS = 2;
@@ -378,6 +376,10 @@ export const runGeneration = async (
   const grant = "grant" in auth ? auth.grant : undefined;
   const byok = "byokKey" in auth;
   const apiKey = grant ? grant.apiKey : (auth as { byokKey: string }).byokKey;
+  // the user's token lets the gateway keep this call for AI training when they
+  // opted in. An edit (and its repairs) carries the code and parameter values
+  // of a model the user already has, which is never kept, so it goes without
+  const userToken = request.edit ? undefined : auth.userToken;
 
   // a repair means the app ran the answer being repaired and it failed, so
   // that answer is refunded whatever this attempt brings
@@ -428,9 +430,10 @@ export const runGeneration = async (
         messages,
         maxTokens: cfg.maxOutputTokens,
         apiKey,
+        ...(userToken ? { userToken } : {}),
       });
     } catch (err) {
-      logFailure(err instanceof Error ? err.message : "unknown upstream error");
+      logFailure(`gateway call failed: ${describeError(err)}`);
       // an unusable first answer is refunded when asking again fails
       await refund(calls, "generation_failed");
       // BYOK failures stay generic; a managed refusal maps the gateway status
@@ -497,7 +500,7 @@ export const runGeneration = async (
         call: chargedCall(result),
       })
       .catch((err: unknown) => {
-        logFailure(`charge record failed: ${logSafeError(err)}`);
+        logFailure(`charge record failed: ${describeError(err)}`);
       });
   }
 
@@ -522,27 +525,8 @@ export const runGeneration = async (
       ...(userId ? { subject: userId } : {}),
     })
     .catch((err: unknown) => {
-      logFailure(`event emit failed: ${errorText(err)}`);
+      logFailure(`event emit failed: ${describeError(err)}`);
     });
-
-  // consented eval capture: retain the prompt and final code as AI training
-  // data, but ONLY for a signed-in managed user who opted in (the store
-  // enforces the consent gate). A BYOK call (no `userId`) never reaches it.
-  // An edit is not captured: its prompt is a change to code the sample would
-  // not hold, and the consent covers prompts and the models generated from them
-  if (userId && !request.edit) {
-    void deps.samples
-      ?.capture({
-        generationId: request.generationId,
-        userId,
-        prompt: request.prompt,
-        code,
-        model: cfg.model,
-      })
-      .catch((err: unknown) => {
-        logFailure(`sample capture failed: ${logSafeError(err)}`);
-      });
-  }
 
   return settle({ ok: true, code });
 };

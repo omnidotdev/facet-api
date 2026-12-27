@@ -9,7 +9,6 @@ import { useDisableIntrospection } from "@graphql-yoga/plugin-disable-introspect
 import { trace } from "@opentelemetry/api";
 import { sql } from "drizzle-orm";
 import { Elysia } from "elysia";
-import { rateLimit } from "elysia-rate-limit";
 import { schema } from "generated/graphql/schema.executable";
 import { useGrafast } from "grafast/envelop";
 import webhooks from "webhooks";
@@ -28,7 +27,6 @@ import appConfig from "lib/config/app.config";
 import {
   BILLING_BASE_URL,
   BILLING_SERVICE_API_KEY,
-  CONSENT_WEBHOOK_SECRET,
   OMNI_API_URL,
   PORT,
   corsAllowedOrigins,
@@ -39,20 +37,25 @@ import { createRateLimiter } from "lib/cost/rateLimit";
 import { createDrizzleSpendBreaker } from "lib/cost/spendBreaker.drizzle";
 import { dbPool, pgPool } from "lib/db";
 import ensureDatabase from "lib/db/ensureDatabase";
+import errorHandler from "lib/errors/errorHandler";
 import createGraphqlContext from "lib/graphql/createGraphqlContext";
 import { armorPlugin, createAuthenticationPlugin } from "lib/graphql/plugins";
 import { createGenerationJobStore } from "lib/jobs/generationJobStore";
 import { createGenerationWorker } from "lib/jobs/generationWorker";
+import { createUserTokenHandoff } from "lib/jobs/userTokenHandoff";
+import describeError from "lib/logging/describeError";
+import safeYogaLogger from "lib/logging/safeYogaLogger";
 import { createPlatformConsentClient } from "lib/platform/consentClient";
 import { billing, events } from "lib/providers";
+import { refundingRateLimit } from "lib/rateLimit/refundingRateLimit";
 import { createCapabilitiesRoute } from "lib/routes/capabilities";
+import { rateLimitKey } from "lib/routes/clientIp";
 import { createConsentRoute } from "lib/routes/consent";
 import { createCritiqueRoute } from "lib/routes/critique";
 import { createDispositionRoute } from "lib/routes/disposition";
 import { createGenerateRoute } from "lib/routes/generate";
 import { createGenerationsRoute } from "lib/routes/generations";
 import { createImportRoute } from "lib/routes/import";
-import { createSampleStore } from "lib/routes/sampleStore";
 import { callSynapse } from "lib/synapse/client";
 import { createFacetProvisioner } from "lib/synapse/provisioner";
 
@@ -70,9 +73,8 @@ const commit = (() => {
 try {
   await ensureDatabase();
 } catch (err) {
-  const reason = err instanceof Error ? err.message : "unknown";
   console.warn(
-    `[startup] database unavailable, DB-backed features disabled: ${reason}`,
+    `[startup] database unavailable, DB-backed features disabled: ${describeError(err)}`,
   );
 }
 
@@ -126,13 +128,6 @@ const resolveFunding = createFundingResolver({
 // Whether Aether offers card-verified free AI credits (public read), so the
 // app offers "Add a card" to a refused user only while the offer is live
 const resolveCardOffer = createCardOfferResolver({ baseUrl: BILLING_BASE_URL });
-// Consented AI training/eval store: the only place the service persists a
-// user's prompt or code, and only ever for a signed-in user who has opted in
-// (the store enforces the consent gate and erases a user's samples when they
-// withdraw). Shares the DB pool; if the database is unavailable the
-// fire-and-forget capture simply errors and is swallowed, never blocking a
-// generation
-const sampleStore = createSampleStore(dbPool);
 // Refunds for managed answers the user could not use (no code, code that does
 // not parse or run, a no-op change, a result nobody received): each gateway
 // charge is reversed through Aether, within the workspace's daily refund
@@ -147,21 +142,21 @@ const answerRefunds = {
     logFailure: (reason) => console.error(`[refunds] ${reason}`),
   }),
 };
-// Forward each in-app consent toggle to the central ledger (omni-api), the
-// authoritative fleet-wide record other surfaces read. Without OMNI_API_URL the
-// client is a no-op and the local capture-gate still works; a central-origin
-// withdrawal still reaches Facet through the /webhooks/consent receiver
+// The account-wide "Help improve Omni's AI" switch lives in the platform
+// consent ledger (omni-api); Facet's toggle writes it there and stores nothing.
+// Without OMNI_API_URL the toggle answers 503. The AI gateway keeps prompts and
+// results only for opted-in users, read from the user token each call forwards
 if (!OMNI_API_URL) {
   console.warn(
-    "OMNI_API_URL not set, in-app consent changes will not be forwarded to the central ledger",
+    "OMNI_API_URL not set, the AI-training setting cannot be changed from Facet",
   );
 }
-if (!CONSENT_WEBHOOK_SECRET) {
-  console.warn(
-    "CONSENT_WEBHOOK_SECRET not set, central consent-withdrawal deliveries cannot be verified (erasure on withdrawal from other surfaces disabled)",
-  );
-}
-const platformConsent = createPlatformConsentClient(OMNI_API_URL);
+const platformConsent = OMNI_API_URL
+  ? createPlatformConsentClient(OMNI_API_URL)
+  : undefined;
+// Queued generations get the user's token in process memory only (never
+// stored with the job), so the gateway can honor the account's switch
+const tokenHandoff = createUserTokenHandoff();
 const provisioner =
   aiConfig.managedEnabled &&
   aiConfig.synapseApiUrl &&
@@ -187,9 +182,9 @@ const generationWorker = provisioner
       callSynapse,
       breaker: spendBreaker,
       events,
-      samples: sampleStore,
       ...answerRefunds,
       provisioner,
+      tokenHandoff,
       concurrency: aiConfig.jobWorkerConcurrency,
     })
   : undefined;
@@ -211,6 +206,8 @@ const app = new Elysia({
     },
   }),
 })
+  // generic answer to unexpected errors, ahead of the rate limiter and routes
+  .use(errorHandler)
   // security headers
   .onAfterHandle(({ set }) => {
     set.headers["X-Content-Type-Options"] = "nosniff";
@@ -226,9 +223,11 @@ const app = new Elysia({
   )
   // rate limiting
   .use(
-    rateLimit({
+    refundingRateLimit({
       max: 100,
       duration: 60_000,
+      // the real client address, not the ingress's (see rateLimitKey)
+      generator: (request, server) => rateLimitKey(request, server),
     }),
   )
   // health check endpoint
@@ -266,7 +265,6 @@ const app = new Elysia({
       rateLimiter: aiRateLimiter,
       authenticate: authenticateUser,
       events,
-      samples: sampleStore,
       ...answerRefunds,
       provisioner,
       resolveTier,
@@ -284,6 +282,7 @@ const app = new Elysia({
       provisioner,
       resolveTier,
       resolveFunding,
+      tokenHandoff,
       onEnqueued: () => generationWorker?.notify(),
     }),
   )
@@ -312,16 +311,13 @@ const app = new Elysia({
       events,
     }),
   )
-  // AI training-data consent: the per-user opt-in behind the generation-sample
-  // dataset. Authenticated (unlike disposition), spends no money. Turning it off
-  // erases the user's stored samples
+  // The account-wide AI-training switch: Facet's toggle is a shortcut that
+  // writes the platform consent ledger with the caller's own token.
+  // Authenticated (unlike disposition), spends no money, stores nothing here
   .use(
     createConsentRoute({
       authenticate: authenticateUser,
-      store: sampleStore,
-      events,
-      forwardConsent: (accessToken, granted) =>
-        platformConsent.setConsent(accessToken, granted),
+      setConsent: platformConsent?.setConsent,
     }),
   )
   // SVG/image import proxy: fetches user-supplied art by URL server-side (the
@@ -344,7 +340,6 @@ const app = new Elysia({
       resolveTier,
       resolveFunding,
       resolveCardOffer,
-      store: sampleStore,
     }),
   )
   .use(webhooks)
@@ -353,6 +348,8 @@ const app = new Elysia({
       schema,
       context: createGraphqlContext,
       graphiql: isDevEnv,
+      // without the messages of the errors it masks
+      logging: safeYogaLogger,
       plugins: [
         ...armorPlugin,
         createAuthenticationPlugin(),

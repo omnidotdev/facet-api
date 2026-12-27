@@ -1,18 +1,22 @@
 import { Elysia } from "elysia";
 
 import { getAiConfig } from "lib/config/ai.config";
-import { logSafeError } from "lib/logging/logSafeError";
+import describeError from "lib/logging/describeError";
 import { clientIp } from "lib/routes/clientIp";
 import {
   errorBody,
   isQueueable,
   parseGenerationRequest,
 } from "lib/routes/generationCore";
-import { resolveManagedAccess } from "lib/routes/managedAccess";
+import {
+  resolveManagedAccess,
+  trainingUserToken,
+} from "lib/routes/managedAccess";
 
 import type { RateLimiter } from "lib/cost/rateLimit";
 import type { SelectGenerationJob } from "lib/db/schema";
 import type { GenerationJobStore } from "lib/jobs/generationJobStore";
+import type { UserTokenHandoff } from "lib/jobs/userTokenHandoff";
 import type { GenerationBody } from "lib/routes/generationCore";
 import type { ManagedDeps } from "lib/routes/managedAccess";
 
@@ -43,6 +47,11 @@ interface GenerationsDeps extends ManagedDeps {
   store: GenerationJobStore;
   /** Wake the worker after an enqueue so the job starts without a poll delay */
   onEnqueued?: () => void;
+  /**
+   * Hands the caller's access token to the worker in memory (never stored with
+   * the job), so the gateway can honor the account's AI-training switch
+   */
+  tokenHandoff?: Pick<UserTokenHandoff, "put">;
 }
 
 /** How many recent jobs a list returns */
@@ -149,11 +158,14 @@ export const createGenerationsRoute = (deps: GenerationsDeps) => {
           set.status = 429;
           return errorBody("tooManyJobs");
         }
+        // only an opted-in account's token is handed to the worker
+        const userToken = trainingUserToken(access, request);
+        if (userToken) deps.tokenHandoff?.put(result.job.id, userToken);
         deps.onEnqueued?.();
         set.status = 202;
         return { job: toPublicJob(result.job) };
       } catch (err) {
-        logFailure(`enqueue failed: ${logSafeError(err)}`);
+        logFailure(`enqueue failed: ${describeError(err)}`);
         set.status = 503;
         return errorBody("unavailable");
       }
@@ -168,7 +180,7 @@ export const createGenerationsRoute = (deps: GenerationsDeps) => {
         const jobs = await deps.store.listForUser(userId, LIST_LIMIT);
         return { jobs: jobs.map(toPublicJob) };
       } catch (err) {
-        logFailure(`list failed: ${logSafeError(err)}`);
+        logFailure(`list failed: ${describeError(err)}`);
         set.status = 503;
         return errorBody("unavailable");
       }
@@ -191,7 +203,7 @@ export const createGenerationsRoute = (deps: GenerationsDeps) => {
         }
         return { job: toPublicJob(job) };
       } catch (err) {
-        logFailure(`read failed: ${logSafeError(err)}`);
+        logFailure(`read failed: ${describeError(err)}`);
         set.status = 503;
         return errorBody("unavailable");
       }
@@ -214,7 +226,7 @@ export const createGenerationsRoute = (deps: GenerationsDeps) => {
         set.status = 204;
         return undefined;
       } catch (err) {
-        logFailure(`dismiss failed: ${logSafeError(err)}`);
+        logFailure(`dismiss failed: ${describeError(err)}`);
         set.status = 503;
         return errorBody("unavailable");
       }

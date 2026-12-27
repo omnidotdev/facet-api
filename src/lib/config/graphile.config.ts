@@ -1,6 +1,8 @@
 import { PgSimplifyInflectionPreset } from "@graphile/simplify-inflection";
+import { deletedIdentitySmartTags } from "@omnidotdev/providers/deleted-identity";
 import { makePgService } from "postgraphile/adaptors/pg";
 import { PostGraphileAmberPreset } from "postgraphile/presets/amber";
+import { makeJSONPgSmartTagsPlugin } from "postgraphile/utils";
 import { PostGraphileConnectionFilterPreset } from "postgraphile-plugin-connection-filter";
 
 import { DATABASE_URL, isDevEnv } from "./env.config";
@@ -20,6 +22,10 @@ const graphilePreset: GraphileConfig.Preset = {
   // CRUD carries no authorization of its own, so a new table must never become
   // readable or writable by default
   schema: { defaultBehavior: "-*" },
+  // Stays hidden even if the default above ever opens up
+  plugins: [
+    makeJSONPgSmartTagsPlugin({ version: 1, config: deletedIdentitySmartTags }),
+  ],
   // The Relay `node(id)` accessor reads any row by global id with no scoping
   disablePlugins: ["NodePlugin"],
   pgServices: [makePgService({ connectionString: DATABASE_URL })],

@@ -1,123 +1,135 @@
 import { useGenericAuth } from "@envelop/generic-auth";
-import { resolveAccessToken } from "@omnidotdev/providers";
-import { QueryClient } from "@tanstack/query-core";
-import ms from "ms";
+import { AuthenticationError } from "@omnidotdev/providers";
+import { upsertActiveUser } from "@omnidotdev/providers/deleted-identity";
+import { eq } from "drizzle-orm";
 
-import { fetchWithOutageGrace } from "lib/auth/userInfoOutage";
-import { AUTH_BASE_URL } from "lib/config/env.config";
+import { accessTokenVerifier } from "lib/auth/authenticateUser";
 import { userTable } from "lib/db/schema";
-import { logSafeError } from "lib/logging/logSafeError";
+import { isTokenRefused, sessionUnavailable } from "lib/graphql/sessionErrors";
+import describeError from "lib/logging/describeError";
 
 import type { ResolveUserFn } from "@envelop/generic-auth";
+import type { AccessTokenVerifier } from "@omnidotdev/providers";
 import type { InsertUser, SelectUser } from "lib/db/schema";
 import type { GraphQLContext } from "lib/graphql/createGraphqlContext";
 
-class AuthenticationError extends Error {
-  readonly code: string;
-
-  constructor(message: string, code: string) {
-    super(message);
-    this.name = "AuthenticationError";
-    this.code = code;
-  }
-}
-
 /**
- * Caches each token's userinfo claims for 30 seconds, so a token the IDP stops
- * honoring (expired, or revoked at sign-out) stops resolving within that
- * window. `gcTime` drops unused entries after a minute; on a server TanStack
- * Query otherwise keeps them for the life of the process.
+ * Create or refresh the signed-in user.
+ *
+ * An existing user is refreshed with no identity lock: `user.deleted` records
+ * the account and deletes its user in one transaction, so a user found here
+ * belongs to an account not yet deleted. A missing one is created under the
+ * identity lock, and refused once the account was deleted, since its token can
+ * outlive the deletion. Every path that creates a user row must go through
+ * `upsertActiveUser`, or the lookup would let a deleted account back in
+ * @returns The user, or null once the account was deleted
  */
-const queryClient = new QueryClient({
-  defaultOptions: {
-    queries: {
-      retry: false,
-      staleTime: ms("30s"),
-      gcTime: ms("1m"),
-    },
-  },
-});
+const recordUser = async (
+  db: GraphQLContext["db"],
+  insertedUser: InsertUser,
+): Promise<SelectUser | null> => {
+  const { identityProviderId, ...rest } = insertedUser;
+  const refreshed = { ...rest, updatedAt: new Date().toISOString() };
 
-/**
- * Validate user session and resolve user if successful.
- * @see https://the-guild.dev/graphql/envelop/plugins/use-generic-auth#getting-started
- */
-const resolveUser: ResolveUserFn<SelectUser, GraphQLContext> = async (ctx) => {
-  try {
-    const accessToken = ctx.request.headers
-      .get("authorization")
-      ?.split("Bearer ")[1];
+  const [existing] = await db
+    .update(userTable)
+    .set(refreshed)
+    .where(eq(userTable.identityProviderId, identityProviderId))
+    .returning();
 
-    if (!accessToken) {
-      if (process.env.PROTECT_ROUTES !== "true") return null;
+  if (existing) return existing;
 
-      throw new AuthenticationError(
-        "Invalid or missing access token",
-        "MISSING_TOKEN",
-      );
-    }
-
-    // Resolve token (JWT or opaque) into user claims via providers. fetchQuery
-    // honors staleTime, so a token is re-checked at most 30 seconds after its
-    // last check; ensureQueryData returns any cached claims regardless, and on
-    // a server they are never garbage collected by default
-    const claims = await fetchWithOutageGrace(queryClient, {
-      queryKey: ["UserInfo", { accessToken }],
-      queryFn: () =>
-        resolveAccessToken(accessToken, {
-          authBaseUrl: AUTH_BASE_URL!,
-          userinfoUrl: `${AUTH_BASE_URL}/oauth2/userinfo`,
-        }),
-    });
-
-    if (!claims) {
-      if (process.env.PROTECT_ROUTES !== "true") return null;
-
-      throw new AuthenticationError(
-        "Invalid access token or request failed",
-        "INVALID_CLAIMS",
-      );
-    }
-
-    const insertedUser: InsertUser = {
-      identityProviderId: claims.sub,
-    };
-
-    const { identityProviderId, ...rest } = insertedUser;
-
-    const [user] = await ctx.db
+  return upsertActiveUser(db, identityProviderId, async (tx) => {
+    const [user] = await tx
       .insert(userTable)
       .values(insertedUser)
       .onConflictDoUpdate({
         target: userTable.identityProviderId,
-        set: {
-          ...rest,
-          updatedAt: new Date().toISOString(),
-        },
+        set: refreshed,
       })
       .returning();
+    if (!user) throw new Error("user upsert returned no row");
 
     return user;
-  } catch (err) {
-    if (err instanceof AuthenticationError) {
-      console.error(`[Auth] ${err.code}: ${err.message}`);
-    } else {
-      console.error("[Auth] Unexpected error:", logSafeError(err));
-    }
-
-    return null;
-  }
+  });
 };
+
+/**
+ * Create the user resolver: validate the bearer token with the given verifier
+ * and resolve (upsert) the user if it is accepted
+ * @param verifier - Bearer token verifier
+ * @see https://the-guild.dev/graphql/envelop/plugins/use-generic-auth#getting-started
+ */
+export const createResolveUser =
+  (verifier: AccessTokenVerifier): ResolveUserFn<SelectUser, GraphQLContext> =>
+  async (ctx) => {
+    try {
+      const accessToken = ctx.request.headers
+        .get("authorization")
+        ?.split("Bearer ")[1];
+
+      if (!accessToken) {
+        if (process.env.PROTECT_ROUTES !== "true") return null;
+
+        throw new AuthenticationError(
+          "Invalid or missing access token",
+          "MISSING_TOKEN",
+        );
+      }
+
+      // Resolve the token into user claims: a JWT must be minted for this API,
+      // an opaque token is checked by userinfo. A refused token throws
+      const { claims } = await verifier.verify(accessToken);
+
+      if (!claims) {
+        if (process.env.PROTECT_ROUTES !== "true") return null;
+
+        throw new AuthenticationError(
+          "Invalid access token or request failed",
+          "INVALID_CLAIMS",
+        );
+      }
+
+      const insertedUser: InsertUser = {
+        identityProviderId: claims.sub,
+      };
+
+      const user = await recordUser(ctx.db, insertedUser);
+
+      if (!user)
+        console.warn("[Auth] Sign-in refused: the account was deleted");
+
+      return user;
+    } catch (err) {
+      if (err instanceof AuthenticationError) {
+        console.error(`[Auth] ${err.code}: ${err.message}`);
+      } else {
+        console.error("[Auth] Unexpected error:", describeError(err));
+      }
+
+      // A refused token reads as signed out. Anything else (the identity
+      // provider or the database failing) says nothing about the caller, so the
+      // request fails and their session is kept
+      if (isTokenRefused(err)) return null;
+
+      throw sessionUnavailable();
+    }
+  };
 
 /**
  * Create authentication plugin.
  * Factory function to ensure mode is evaluated at runtime, not module load time.
  * @see https://the-guild.dev/graphql/envelop/plugins/use-generic-auth
  */
-const createAuthenticationPlugin = () =>
+const createAuthenticationPlugin = ({
+  verifier = accessTokenVerifier,
+}: {
+  /** Bearer token verifier (tests pass one with their own policy) */
+  verifier?: AccessTokenVerifier;
+} = {}) =>
   useGenericAuth({
     contextFieldName: "observer",
-    resolveUserFn: resolveUser,
+    resolveUserFn: createResolveUser(verifier),
     mode:
       process.env.PROTECT_ROUTES === "true" ? "protect-all" : "resolve-only",
   });

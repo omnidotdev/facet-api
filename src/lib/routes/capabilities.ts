@@ -1,6 +1,7 @@
 import { creditsFromBalanceUsd } from "@omnidotdev/providers";
 import { Elysia } from "elysia";
 
+import { signedOutUnlessUnavailable } from "lib/auth/authenticateUser";
 import {
   getWorkspaceCreditBalance,
   resolveManagedEligibility,
@@ -14,7 +15,6 @@ import type {
   FundingResolver,
   TierResolver,
 } from "lib/billing/facetBilling";
-import type { SampleStore } from "lib/routes/sampleStore";
 
 interface CapabilitiesDeps {
   authenticate: Authenticate;
@@ -33,12 +33,6 @@ interface CapabilitiesDeps {
    * failing means no offer
    */
   resolveCardOffer?: CardOfferResolver;
-  /**
-   * Read the user's AI-training-data consent, so the client can reflect the
-   * current state of the opt-in toggle. Optional and never gating: an absent
-   * store or a read failure degrades to a false (off) default
-   */
-  store?: Pick<SampleStore, "getConsent">;
 }
 
 /**
@@ -56,7 +50,9 @@ interface CapabilitiesDeps {
  * credits with the shared helper (rounded down, never overstated). Facet keeps
  * no ledger of its own; the gateway debits this balance. It also returns the
  * workspace slug (`workspace.slug`) so the client can link to that workspace's
- * plan and credits in the account hub.
+ * plan and credits in the account hub. `aiTrainingConsent` mirrors the user's
+ * account-wide "Help improve Omni's AI" switch, read from their claims, so the
+ * Studio toggle shows the current account state.
  *
  * Managed AI is for paying customers (a paid tier, or a workspace that
  * bought credits) and the card-verified free allowance (`freeAllowance: true`,
@@ -68,7 +64,9 @@ interface CapabilitiesDeps {
 export const createCapabilitiesRoute = (deps: CapabilitiesDeps) =>
   new Elysia().get("/capabilities", async ({ request }) => {
     const cfg = getAiConfig();
-    const identity = await deps.authenticate(request).catch(() => null);
+    const identity = await deps
+      .authenticate(request)
+      .catch(signedOutUnlessUnavailable);
 
     // Mirror the managed gate in the generate route: managed is available when
     // provisioning is configured, the user is signed in, either no whitelist
@@ -101,21 +99,18 @@ export const createCapabilitiesRoute = (deps: CapabilitiesDeps) =>
       return { signedIn: identity !== null, managedGeneration };
     }
 
-    // A balance or consent lookup failure degrades to omitting it (or a false
-    // default), never blocks the capability probe. Eligibility fails closed (a
-    // funding failure reads as not paying). Tier, funding, and balance are the
-    // workspace's (billing); consent is the user's own (identity)
-    const [
-      { tier, isPayingCustomer, freeAllowance },
-      balance,
-      aiTrainingConsent,
-    ] = await Promise.all([
-      resolveManagedEligibility(deps, workspace.id),
-      getWorkspaceCreditBalance(deps.billing, workspace.id)
-        .then((usd) => (usd !== null ? creditsFromBalanceUsd(usd) : null))
-        .catch(() => null),
-      deps.store?.getConsent(identity.userId).catch(() => false) ?? false,
-    ]);
+    // A balance lookup failure degrades to omitting it, never blocks the
+    // capability probe. Eligibility fails closed (a funding failure reads as
+    // not paying). Tier, funding, and balance are the workspace's (billing);
+    // the AI-training switch is the user's own Omni account setting, read from
+    // their claims (identity)
+    const [{ tier, isPayingCustomer, freeAllowance }, balance] =
+      await Promise.all([
+        resolveManagedEligibility(deps, workspace.id),
+        getWorkspaceCreditBalance(deps.billing, workspace.id)
+          .then((usd) => (usd !== null ? creditsFromBalanceUsd(usd) : null))
+          .catch(() => null),
+      ]);
     const credits = balance !== null ? { credits: { balance } } : {};
 
     if (!isPayingCustomer && !freeAllowance) {
@@ -138,7 +133,7 @@ export const createCapabilitiesRoute = (deps: CapabilitiesDeps) =>
       managedGeneration,
       tier,
       ...(freeAllowance ? { freeAllowance: true } : {}),
-      aiTrainingConsent,
+      aiTrainingConsent: identity.aiTrainingConsent === true,
       workspace: { slug: workspace.slug },
       ...credits,
     };

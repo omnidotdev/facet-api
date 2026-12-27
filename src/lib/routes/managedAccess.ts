@@ -3,12 +3,13 @@ import {
   SynapseRequestError,
 } from "@omnidotdev/providers/ai";
 
+import { readBearerToken } from "lib/auth/authenticateUser";
 import {
   resolveManagedEligibility,
   workspaceBillingEntity,
 } from "lib/billing/facetBilling";
 import { getAiConfig } from "lib/config/ai.config";
-import { logSafeError } from "lib/logging/logSafeError";
+import describeError from "lib/logging/describeError";
 
 import type { SpendBreaker } from "@omnidotdev/providers";
 import type { Authenticate } from "lib/auth/authenticateUser";
@@ -75,8 +76,9 @@ type ManagedDenial =
 
 /**
  * A granted managed call: who made it (identity), which workspace pays, the
- * scoped key, and whether it is a paying customer (only a non-paying grant is
- * subject to the free-tier breaker)
+ * scoped key, whether it is a paying customer (only a non-paying grant is
+ * subject to the free-tier breaker), and whether the account has Help improve
+ * Omni's AI turned on (read from live userinfo)
  */
 export interface ManagedGrant {
   ok: true;
@@ -84,14 +86,12 @@ export interface ManagedGrant {
   workspaceId: string;
   apiKey: string;
   isPayingCustomer: boolean;
+  aiTrainingConsent: boolean;
 }
 
 type ManagedAccess =
   | ManagedGrant
   | { ok: false; status: 401 | 402 | 403 | 503; reason: ManagedDenial };
-
-const errorText = (err: unknown) =>
-  err instanceof Error ? err.message : "unknown error";
 
 /**
  * Whether the free-tier daily breaker applies to a call: only to a non-paying
@@ -119,7 +119,7 @@ export const resolveManagedAccess = async (
 
   const identity = await deps.authenticate(request);
   if (!identity) return { ok: false, status: 401, reason: "unauthorized" };
-  const { userId, personalWorkspace } = identity;
+  const { userId, personalWorkspace, aiTrainingConsent } = identity;
 
   // limited-preview gate: when a whitelist is configured, only listed users
   // may use managed generation; everyone else must use their own key (BYOK).
@@ -175,8 +175,20 @@ export const resolveManagedAccess = async (
     workspaceId,
     apiKey: key.apiKey,
     isPayingCustomer,
+    aiTrainingConsent,
   };
 };
+
+/**
+ * The signed-in user's own token for the gateway, only when their account has
+ * Help improve Omni's AI turned on. The gateway keeps a sample only for a
+ * request carrying this token, so an account that has not opted in sends none
+ * and its prompt is never queued for capture. Never log the returned value
+ */
+export const trainingUserToken = (
+  grant: ManagedGrant,
+  request: Request,
+): string | null => (grant.aiTrainingConsent ? readBearerToken(request) : null);
 
 /**
  * Resolve the product-scoped managed key for a user, billed to their personal
@@ -203,7 +215,7 @@ export const provisionManagedKey = async (
     );
     return { ok: true, apiKey };
   } catch (err) {
-    logFailure(`managed key provisioning failed: ${errorText(err)}`);
+    logFailure(`managed key provisioning failed: ${describeError(err)}`);
     // Synapse refuses provisioning with 403 when the workspace's plan does not
     // grant API access; anything else is an outage
     if (err instanceof SynapseProvisionError && err.status === 403) {
@@ -254,6 +266,6 @@ export const recordFreeSpend = async (
   try {
     await breaker.record(costCents);
   } catch (err) {
-    logFailure(`breaker record failed: ${logSafeError(err)}`);
+    logFailure(`breaker record failed: ${describeError(err)}`);
   }
 };

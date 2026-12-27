@@ -6,6 +6,7 @@ import { Elysia } from "elysia";
 import { createMemoryJobStore } from "test/fakes/memoryJobStore";
 
 import { createRateLimiter } from "lib/cost/rateLimit";
+import { createUserTokenHandoff } from "lib/jobs/userTokenHandoff";
 import { createGenerationsRoute } from "./generations";
 
 import type { SpendBreaker } from "@omnidotdev/providers";
@@ -28,7 +29,10 @@ const NOT_FUNDED: WorkspaceFunding = {
   cardVerified: false,
 };
 
-/** Resolve the signed-in user from a `x-test-user` header (absent is signed out) */
+/**
+ * Resolve the signed-in user from a `x-test-user` header (absent is signed out).
+ * `x-test-ai-training: 1` marks an account that turned on Help improve Omni's AI
+ */
 const authenticate: Deps["authenticate"] = async (request) => {
   const userId = request.headers.get("x-test-user");
   if (!userId) return null;
@@ -38,6 +42,7 @@ const authenticate: Deps["authenticate"] = async (request) => {
     personalWorkspace: noWorkspace
       ? null
       : { id: `ws-${userId}`, slug: userId },
+    aiTrainingConsent: request.headers.get("x-test-ai-training") === "1",
   };
 };
 
@@ -51,6 +56,7 @@ interface Overrides {
 const makeApp = (overrides: Overrides = {}) => {
   const memory = createMemoryJobStore();
   const provisionCalls: unknown[][] = [];
+  const tokenHandoff = createUserTokenHandoff();
   let notified = 0;
   const app = new Elysia().use(
     createGenerationsRoute({
@@ -71,6 +77,7 @@ const makeApp = (overrides: Overrides = {}) => {
             }),
       resolveTier: async () => "free",
       resolveFunding: async () => overrides.funding ?? FUNDED,
+      tokenHandoff,
       onEnqueued: () => {
         notified += 1;
       },
@@ -106,6 +113,7 @@ const makeApp = (overrides: Overrides = {}) => {
     ...memory,
     call,
     provisionCalls,
+    tokenHandoff,
     notified: () => notified,
     enqueue: (
       body: unknown,
@@ -176,6 +184,42 @@ describe("POST /generations", () => {
     expect(JSON.stringify(app.rows)).not.toContain("sk-scoped");
     // the gate still provisioned it, proving the plan grants access now
     expect(app.provisionCalls).toHaveLength(1);
+  });
+
+  test("hands an opted-in caller's token to the worker in memory, never storing it", async () => {
+    const app = makeApp();
+
+    const res = await app.enqueue({ prompt: "a 10mm cube" }, undefined, {
+      authorization: "Bearer user-tok",
+      "x-test-ai-training": "1",
+    });
+
+    expect(res.status).toBe(202);
+    const { job } = await res.json();
+    expect(JSON.stringify(app.rows)).not.toContain("user-tok");
+    expect(app.tokenHandoff.take(job.id)).toBe("user-tok");
+  });
+
+  test("hands over no token when the account has not opted in", async () => {
+    const app = makeApp();
+
+    const res = await app.enqueue({ prompt: "a 10mm cube" }, undefined, {
+      authorization: "Bearer user-tok",
+    });
+
+    expect(res.status).toBe(202);
+    const { job } = await res.json();
+    expect(app.tokenHandoff.take(job.id)).toBeUndefined();
+  });
+
+  test("hands over nothing when the request carries no bearer token", async () => {
+    const app = makeApp();
+
+    const res = await app.enqueue({ prompt: "a 10mm cube" });
+
+    expect(res.status).toBe(202);
+    const { job } = await res.json();
+    expect(app.tokenHandoff.take(job.id)).toBeUndefined();
   });
 
   test("stores a repair's follow-up context and echoes the chain id", async () => {

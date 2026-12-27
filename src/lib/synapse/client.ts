@@ -41,6 +41,13 @@ interface SynapseCallInput {
   maxTokens: number;
   /** The key for this call: the product-scoped managed key or a BYOK key */
   apiKey: string;
+  /**
+   * The signed-in end user's own Omni access token, sent alongside the key so
+   * the gateway can honor the user's account-wide AI-training switch (it keeps
+   * the prompt and output only for a user who opted in). The key still
+   * authenticates the call. Never logged
+   */
+  userToken?: string;
 }
 
 interface SynapseUsage {
@@ -92,6 +99,21 @@ const optionsFromConfig = (): SynapseClientOptions => {
   };
 };
 
+/** The header that carries the end user's own access token to the gateway */
+const USER_TOKEN_HEADER = "x-omni-user-token";
+
+/**
+ * Wrap a fetch so every request it makes also carries the end user's access
+ * token. The pinned shared client has no option for this yet; this moves to its
+ * `userToken` option when Facet next upgrades `@omnidotdev/providers`
+ */
+const withUserToken = (base: typeof fetch, userToken: string): typeof fetch =>
+  ((url: string | URL | Request, init?: RequestInit) => {
+    const headers = new Headers(init?.headers);
+    headers.set(USER_TOKEN_HEADER, userToken);
+    return base(url, { ...init, headers });
+  }) as typeof fetch;
+
 /** One `/v1/messages` call against a specific model, resolving cost to a number. */
 const callOnce = async (
   opts: SynapseClientOptions,
@@ -107,7 +129,9 @@ const callOnce = async (
     model: opts.model,
     rate,
     timeoutMs: opts.timeoutMs,
-    fetchImpl: opts.fetchImpl,
+    fetchImpl: input.userToken
+      ? withUserToken(opts.fetchImpl ?? fetch, input.userToken)
+      : opts.fetchImpl,
   });
 
   const result = await client.messages({

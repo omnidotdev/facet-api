@@ -1,5 +1,6 @@
 import { Elysia } from "elysia";
 
+import describeError from "lib/logging/describeError";
 import { clientIp } from "lib/routes/clientIp";
 import { resolveGenerationId } from "lib/routes/telemetry";
 
@@ -96,11 +97,7 @@ export const createDispositionRoute = (deps: DispositionDeps) =>
         ...(userId ? { subject: userId } : {}),
       })
       .catch((err: unknown) => {
-        logFailure(
-          `event emit failed: ${
-            err instanceof Error ? err.message : "unknown error"
-          }`,
-        );
+        logFailure(`event emit failed: ${describeError(err)}`);
       });
 
     return { ok: true };

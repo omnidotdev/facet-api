@@ -20,6 +20,37 @@ export const PORT = env.PORT ?? 4000;
 export const HOST = env.HOST ?? "0.0.0.0";
 export const DATABASE_URL = env.DATABASE_URL;
 export const AUTH_BASE_URL = env.AUTH_BASE_URL ?? "https://localhost:8000";
+/**
+ * Split a comma-separated env value into its trimmed, non-empty entries
+ * @param value - The raw env value
+ */
+export const splitList = (value: string | undefined): string[] =>
+  (value ?? "")
+    .split(",")
+    .map((entry) => entry.trim())
+    .filter((entry) => entry.length > 0);
+
+/**
+ * Audiences a Gatekeeper JWT access token must name (comma-separated in env),
+ * defaulting to this API's own. Passed to the verifier as a list, since it
+ * reads a single string as one audience
+ */
+export const AUTH_AUDIENCE = splitList(env.AUTH_AUDIENCE).length
+  ? splitList(env.AUTH_AUDIENCE)
+  : ["https://api.facet.omni.dev"];
+/**
+ * Gatekeeper client ids (comma-separated) an opaque access token must come
+ * from; unset accepts any client
+ */
+export const AUTH_CLIENT_IDS = env.AUTH_CLIENT_IDS;
+/**
+ * `log` (default when unset) accepts a token for another audience or client
+ * and logs it, `enforce` refuses it. Before `enforce`: confirm Gatekeeper
+ * returns `azp` from userinfo in production (gatekeeper#307, merged; check it
+ * is deployed) and that `AUTH_CLIENT_IDS` is set (infra#943), or every opaque
+ * token from facet-app is refused
+ */
+export const AUTH_AUDIENCE_MODE = env.AUTH_AUDIENCE_MODE;
 export const GRAPHQL_MAX_COMPLEXITY_COST = env.GRAPHQL_MAX_COMPLEXITY_COST;
 export const CORS_ALLOWED_ORIGINS = env.CORS_ALLOWED_ORIGINS;
 /**
@@ -61,21 +92,12 @@ export const INTERNAL_SERVICE_KEY = env.INTERNAL_SERVICE_KEY;
 /** Organization ID for service-key authenticated requests */
 export const SERVICE_ORGANIZATION_ID = env.SERVICE_ORGANIZATION_ID;
 /**
- * Omni platform GraphQL API (omni-api), the authoritative fleet-wide consent
- * ledger. Facet forwards each AI-training opt-in change the user makes in Studio
- * here, so the decision is recorded centrally and reflected everywhere (e.g. the
- * account hub's preference center). Optional: unset (local/dev) simply skips the
- * forward, and the local capture-gate still works
+ * Omni platform GraphQL API (omni-api), home of the consent ledger behind the
+ * account-wide "Help improve Omni's AI" switch. Facet's toggle writes the
+ * user's decision there. Optional: unset (local/dev) logs a boot warning and
+ * the toggle answers 503
  */
 export const OMNI_API_URL = env.OMNI_API_URL;
-/**
- * Shared secret for verifying Vortex deliveries of `platform.consent.changed`,
- * so a withdrawal made on another surface (e.g. the account hub) erases this
- * user's stored samples here too. Must equal the hmacSecret on the Vortex
- * subscription. Unset: the receiver refuses every delivery (cannot verify), and
- * a boot warning is logged
- */
-export const CONSENT_WEBHOOK_SECRET = env.CONSENT_WEBHOOK_SECRET;
 
 export const isDevEnv = NODE_ENV === "development",
   isProdEnv = NODE_ENV === "production",

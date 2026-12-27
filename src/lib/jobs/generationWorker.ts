@@ -1,5 +1,5 @@
 import { refundReturnedAnswer } from "lib/billing/answerRefunds";
-import { logSafeError } from "lib/logging/logSafeError";
+import describeError from "lib/logging/describeError";
 import { ERROR_CODES } from "lib/routes/errorCodes";
 import { GENERATE_MESSAGES, runGeneration } from "lib/routes/generationCore";
 import { provisionManagedKey } from "lib/routes/managedAccess";
@@ -9,6 +9,7 @@ import type {
   GenerationJobStore,
   JobFailure,
 } from "lib/jobs/generationJobStore";
+import type { UserTokenHandoff } from "lib/jobs/userTokenHandoff";
 import type {
   GenerateReason,
   GenerationCoreDeps,
@@ -24,8 +25,10 @@ import type { ManagedKeyProvisioner } from "lib/synapse/provisioner";
  * route does through the shared core: provision the user's product-scoped key
  * (never stored with the job), call Synapse (billed by the gateway, asking
  * once more for an unusable answer), extract the code, record non-paying
- * spend, refund what the user cannot use, emit telemetry, and capture a
- * consented sample. The result or a user-safe failure is written to the job.
+ * spend, refund what the user cannot use, and emit telemetry. The user's access
+ * token, when the queuing request handed one over in memory, is forwarded to
+ * the gateway so it can honor the account's AI-training switch; it is never
+ * stored with the job. The result or a user-safe failure is written to the job.
  *
  * A job is never retried automatically: the Synapse call may already have been
  * billed. A result that finishes after its job was interrupted is refunded,
@@ -40,6 +43,11 @@ export interface GenerationWorkerDeps extends GenerationCoreDeps {
   store: GenerationJobStore;
   /** Product-scoped key provisioner; without it every job fails as unavailable */
   provisioner?: ManagedKeyProvisioner;
+  /**
+   * The user tokens queuing requests handed over in memory. A job with none
+   * (claimed by another replica, or its token expired) runs without one
+   */
+  tokenHandoff?: Pick<UserTokenHandoff, "take">;
   /** Most jobs this instance runs at once */
   concurrency: number;
   /** This process's id, stamped on the jobs it claims */
@@ -147,6 +155,8 @@ export const createGenerationWorker = (
   const run = async (job: SelectGenerationJob): Promise<void> => {
     const finishFailed = (reason: GenerateReason, status: number) =>
       deps.store.fail(job.id, workerId, failureFor(reason, status));
+    // taken up front, so the token never outlives its job's run
+    const userToken = deps.tokenHandoff?.take(job.id);
 
     try {
       if (!deps.provisioner) {
@@ -175,7 +185,10 @@ export const createGenerationWorker = (
             workspaceId: job.workspaceId,
             apiKey: key.apiKey,
             isPayingCustomer: job.isPayingCustomer,
+            // a token is handed over only for an opted-in account
+            aiTrainingConsent: userToken !== undefined,
           },
+          ...(userToken ? { userToken } : {}),
         },
         log,
       );
@@ -205,10 +218,10 @@ export const createGenerationWorker = (
       // an unexpected error (e.g. the database), never a retry: record a
       // generic failure when possible; if even that fails the heartbeat stops
       // and the sweep interrupts the job
-      log(`job ${job.id} failed: ${logSafeError(err)}`);
+      log(`job ${job.id} failed: ${describeError(err)}`);
       await finishFailed("failed", 502).catch((writeErr: unknown) => {
         log(
-          `job ${job.id} could not be marked failed: ${logSafeError(writeErr)}`,
+          `job ${job.id} could not be marked failed: ${describeError(writeErr)}`,
         );
       });
     }
@@ -229,7 +242,7 @@ export const createGenerationWorker = (
         inFlight.set(job.id, running);
       }
     } catch (err) {
-      logThrottled(`claiming jobs failed: ${logSafeError(err)}`);
+      logThrottled(`claiming jobs failed: ${describeError(err)}`);
     } finally {
       ticking = false;
     }
@@ -248,7 +261,7 @@ export const createGenerationWorker = (
       // the answer charges kept for refunds expire too
       await deps.charges?.purgeExpired(now);
     } catch (err) {
-      logThrottled(`job sweep failed: ${logSafeError(err)}`);
+      logThrottled(`job sweep failed: ${describeError(err)}`);
     }
   };
 
@@ -256,7 +269,7 @@ export const createGenerationWorker = (
     try {
       await deps.store.heartbeat(workerId, [...inFlight.keys()], now);
     } catch (err) {
-      logThrottled(`job heartbeat failed: ${logSafeError(err)}`);
+      logThrottled(`job heartbeat failed: ${describeError(err)}`);
     }
   };
 
@@ -295,7 +308,7 @@ export const createGenerationWorker = (
       try {
         await deps.store.interruptWorker(workerId, INTERRUPTED_FAILURE);
       } catch (err) {
-        log(`interrupting in-flight jobs failed: ${logSafeError(err)}`);
+        log(`interrupting in-flight jobs failed: ${describeError(err)}`);
       }
     },
   };

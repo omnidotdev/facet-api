@@ -8,7 +8,10 @@ import {
   parseGenerationRequest,
   runGeneration,
 } from "lib/routes/generationCore";
-import { resolveManagedAccess } from "lib/routes/managedAccess";
+import {
+  resolveManagedAccess,
+  trainingUserToken,
+} from "lib/routes/managedAccess";
 import { resolveGenerationId } from "lib/routes/telemetry";
 
 import type { RateLimiter } from "lib/cost/rateLimit";
@@ -97,11 +100,14 @@ export const createGenerateRoute = (deps: GenerateDeps) =>
           set.status = access.status;
           return errorBody(access.reason);
         }
-        auth = { grant: access };
+        // the signed-in user's own token rides along only when their account
+        // has Help improve Omni's AI turned on
+        const userToken = trainingUserToken(access, request);
+        auth = { grant: access, ...(userToken ? { userToken } : {}) };
       }
 
-      // 5. the generation itself: one Synapse call, spend, code, telemetry, and
-      // a consented sample (shared with the background job worker)
+      // 5. the generation itself: one Synapse call, spend, code, and telemetry
+      // (shared with the background job worker)
       const outcome = await runGeneration(deps, parsed, auth, logFailure);
       if (!outcome.ok) {
         set.status = outcome.status;

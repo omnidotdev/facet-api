@@ -2,12 +2,14 @@ import { Elysia } from "elysia";
 
 import { chargedCall } from "lib/billing/generationRefunds";
 import { getAiConfig } from "lib/config/ai.config";
+import describeError from "lib/logging/describeError";
 import { clientIp } from "lib/routes/clientIp";
 import { ERROR_CODES } from "lib/routes/errorCodes";
 import {
   classifyUpstreamFailure,
   recordFreeSpend,
   resolveManagedAccess,
+  trainingUserToken,
 } from "lib/routes/managedAccess";
 import { resolveGenerationId } from "lib/routes/telemetry";
 
@@ -219,6 +221,9 @@ export const createCritiqueRoute = (deps: CritiqueDeps) =>
       set.status = 503;
       return errorBody("unavailable");
     }
+    // a signed-in user's own token rides along only when their account has
+    // Help improve Omni's AI turned on (never logged)
+    const userToken = grant ? trainingUserToken(grant, request) : null;
 
     // 4. build the multimodal critique turn (text + the render)
     const content: SynapseContentBlock[] = [
@@ -262,11 +267,10 @@ export const createCritiqueRoute = (deps: CritiqueDeps) =>
           messages: [{ role: "user", content: [...content, ...note] }],
           maxTokens: cfg.maxOutputTokens,
           apiKey,
+          ...(userToken ? { userToken } : {}),
         });
       } catch (err) {
-        logFailure(
-          err instanceof Error ? err.message : "unknown upstream error",
-        );
+        logFailure(`gateway call failed: ${describeError(err)}`);
         // an unreadable first verdict is refunded when asking again fails
         await refund("generation_failed");
         const failure = grant
@@ -329,11 +333,7 @@ export const createCritiqueRoute = (deps: CritiqueDeps) =>
         ...(userId ? { subject: userId } : {}),
       })
       .catch((err: unknown) => {
-        logFailure(
-          `event emit failed: ${
-            err instanceof Error ? err.message : "unknown error"
-          }`,
-        );
+        logFailure(`event emit failed: ${describeError(err)}`);
       });
 
     return critique;

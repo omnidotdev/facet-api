@@ -1,6 +1,6 @@
 import { workspaceBillingEntity } from "lib/billing/facetBilling";
 import { wholeCents } from "lib/billing/refundBudget";
-import { logSafeError } from "lib/logging/logSafeError";
+import describeError from "lib/logging/describeError";
 
 import type { BillingProvider } from "@omnidotdev/providers";
 import type { RefundBudget } from "lib/billing/refundBudget";
@@ -89,7 +89,7 @@ export const createGenerationRefunds = (
       }
     } catch (err) {
       deps.logFailure(
-        `refund withheld, charges stand: refund budget unavailable (${reason}, ${chargeIds.join(", ")}): ${logSafeError(err)}`,
+        `refund withheld, charges stand: refund budget unavailable (${reason}, ${chargeIds.join(", ")}): ${describeError(err)}`,
       );
       return false;
     }
