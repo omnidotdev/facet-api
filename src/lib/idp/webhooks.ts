@@ -7,9 +7,9 @@
  * are keyed by the IDP subject with no foreign key. Facet has no team
  * workspace content, so nothing is kept and detached.
  *
- * Billing rows (generation charges, refund usage, daily spend) are keyed by
- * workspace, hold no prompt, code or personal data, and expire on their own,
- * so they are left to the workspace's lifecycle
+ * Billing rows (generation charges, refund usage, daily spend) belong to a
+ * workspace, or to no one, and hold no prompt, code or personal data, so an
+ * account's deletion leaves them
  */
 
 import { createHmac, timingSafeEqual } from "node:crypto";
