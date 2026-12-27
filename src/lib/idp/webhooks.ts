@@ -1,26 +1,56 @@
 /**
- * IDP webhook handler for organization lifecycle events.
+ * IDP webhook handler for identity lifecycle events.
  *
- * Handles events from the IDP when organizations are deleted.
- * Extend this handler to clean up org-scoped resources as needed.
+ * Receives signed events from the IDP (relayed by Vortex). `user.deleted`
+ * deletes everything Facet keeps for the deleted Omni account: its user row
+ * (posts cascade off it) and its queued or finished generation jobs, which
+ * are keyed by the IDP subject with no foreign key. Facet has no team
+ * workspace content, so nothing is kept and detached.
+ *
+ * Billing rows (generation charges, refund usage, daily spend) are keyed by
+ * workspace, hold no prompt, code or personal data, and expire on their own,
+ * so they are left to the workspace's lifecycle
  */
 
 import { createHmac, timingSafeEqual } from "node:crypto";
 
+import { recordDeletedIdentity } from "@omnidotdev/providers/deleted-identity";
+import { eq } from "drizzle-orm";
 import { Elysia, t } from "elysia";
 
 import { AUTH_WEBHOOK_SECRET } from "lib/config/env.config";
+import { dbPool } from "lib/db";
+import { generationJobTable, userTable } from "lib/db/schema";
+import { describeError } from "lib/logging/describeError";
 
-interface IDPWebhookPayload {
+interface OrganizationDeletedPayload {
   eventType: "organization.deleted";
   organizationId: string;
   deletedAt: string;
 }
 
+interface UserDeletedPayload {
+  eventType: "user.deleted";
+  userId: string;
+  deletedAt: string;
+  timestamp?: string;
+}
+
+type IdpWebhookPayload =
+  | OrganizationDeletedPayload
+  | UserDeletedPayload
+  | { eventType: string };
+
+type IdpDb = Pick<typeof dbPool, "transaction">;
+
+/** The user table keys accounts by IDP subject in a uuid column */
+const UUID_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 /**
  * Verify HMAC-SHA256 signature from the IDP.
  */
-const verifySignature = (
+export const verifySignature = (
   payload: string,
   signature: string,
   secret: string,
@@ -44,93 +74,146 @@ const verifySignature = (
 };
 
 /**
- * Handle organization deletion.
- * Extend this function to clean up org-scoped resources.
+ * Record an Omni account as deleted, so nothing creates its user again, and
+ * delete what Facet keeps for it, in one transaction. The record comes first:
+ * it takes the account's identity lock before any row lock, so a sign-in
+ * creating the user either commits before the delete reads it, or waits and is
+ * refused. An account Facet never saw is recorded too. Idempotent: the IDP
+ * redelivers `user.deleted`, and a second run finds nothing left to delete
  */
-const handleOrganizationDeleted = async (
-  payload: IDPWebhookPayload,
-): Promise<void> => {
-  const { organizationId, deletedAt } = payload;
+export const deleteUserData = async (
+  db: IdpDb,
+  identityProviderId: string,
+): Promise<{ users: number; generationJobs: number }> =>
+  db.transaction(
+    async (tx) => {
+      await recordDeletedIdentity(tx, identityProviderId);
 
-  // TODO: Add cleanup logic for org-scoped resources here
-  // Example: soft-delete projects, revoke API keys, etc.
+      const generationJobs = await tx
+        .delete(generationJobTable)
+        .where(eq(generationJobTable.userId, identityProviderId))
+        .returning({ id: generationJobTable.id });
 
-  // biome-ignore lint/suspicious/noConsole: structured logging
-  console.log(
-    JSON.stringify({
-      type: "idp_webhook_processed",
-      event: "organization.deleted",
-      organizationId,
-      deletedAt,
-      timestamp: new Date().toISOString(),
-    }),
+      // posts cascade off the user row
+      const users = UUID_PATTERN.test(identityProviderId)
+        ? await tx
+            .delete(userTable)
+            .where(eq(userTable.identityProviderId, identityProviderId))
+            .returning({ id: userTable.id })
+        : [];
+
+      return { users: users.length, generationJobs: generationJobs.length };
+    },
+    // the identity lock needs it, whatever the database default
+    { isolationLevel: "read committed" },
   );
-};
 
 /**
- * IDP webhook receiver.
- * Receives organization lifecycle events from the IDP.
- *
- * This handler:
- * 1. Verifies HMAC-SHA256 signature
- * 2. Processes organization lifecycle events
+ * Create the IDP webhook receiver. Fails closed: without a secret no caller
+ * can be authenticated, so every event is refused
  */
-const idpWebhook = new Elysia().post(
-  "/idp",
-  async ({ request, headers, set }) => {
-    const signature = headers["x-idp-signature"];
-    const eventType = headers["x-idp-event"];
+export const createIdpWebhook = ({
+  db,
+  secret,
+}: {
+  db: IdpDb;
+  secret: string | undefined;
+}) =>
+  new Elysia().post(
+    "/idp",
+    async ({ body, headers, set }) => {
+      if (!secret) {
+        console.warn("AUTH_WEBHOOK_SECRET not set, refusing IDP webhook");
+        set.status = 503;
+        return { error: "Webhook not configured" };
+      }
 
-    if (!AUTH_WEBHOOK_SECRET) {
-      console.warn(
-        "AUTH_WEBHOOK_SECRET not set - skipping signature verification",
-      );
-    }
-
-    try {
-      const rawBody = await request.text();
-
-      // verify signature if secret is configured
-      if (AUTH_WEBHOOK_SECRET && signature) {
-        const isValid = verifySignature(
-          rawBody,
-          signature,
-          AUTH_WEBHOOK_SECRET,
-        );
-
-        if (!isValid) {
-          set.status = 401;
-          return { error: "Invalid signature" };
-        }
-      } else if (AUTH_WEBHOOK_SECRET && !signature) {
+      const signature = headers["x-idp-signature"];
+      if (!signature) {
         set.status = 401;
         return { error: "Missing signature" };
       }
 
-      const body = JSON.parse(rawBody) as IDPWebhookPayload;
-
-      switch (body.eventType) {
-        case "organization.deleted":
-          await handleOrganizationDeleted(body);
-          break;
-        default:
-          console.warn(`Unknown IDP event type: ${eventType}`);
+      // The raw body, as signed: parsed as text by the route, since a global
+      // hook that reads the body makes Elysia consume it before the handler
+      const rawBody = typeof body === "string" ? body : "";
+      if (!verifySignature(rawBody, signature, secret)) {
+        set.status = 401;
+        return { error: "Invalid signature" };
       }
 
-      set.status = 200;
-      return { received: true };
-    } catch (err) {
-      console.error("Error processing IDP webhook:", err);
-      set.status = 500;
-      return { error: "Internal Server Error" };
-    }
-  },
-  {
-    headers: t.Object({
-      "x-idp-signature": t.Optional(t.String()),
-      "x-idp-event": t.Optional(t.String()),
-    }),
-  },
-);
+      let payload: IdpWebhookPayload;
+      try {
+        payload = JSON.parse(rawBody) as IdpWebhookPayload;
+      } catch {
+        set.status = 400;
+        return { error: "Invalid payload" };
+      }
+
+      if (typeof payload?.eventType !== "string") {
+        set.status = 400;
+        return { error: "Invalid payload" };
+      }
+
+      try {
+        switch (payload.eventType) {
+          case "user.deleted": {
+            const { userId } = payload as UserDeletedPayload;
+            if (typeof userId !== "string" || !userId) {
+              set.status = 400;
+              return { error: "Invalid payload" };
+            }
+
+            const deleted = await deleteUserData(db, userId);
+
+            // biome-ignore lint/suspicious/noConsole: structured logging
+            console.log(
+              JSON.stringify({
+                type: "idp_webhook_processed",
+                event: "user.deleted",
+                deletedUsers: deleted.users,
+                deletedGenerationJobs: deleted.generationJobs,
+                timestamp: new Date().toISOString(),
+              }),
+            );
+            break;
+          }
+          case "organization.deleted":
+            // biome-ignore lint/suspicious/noConsole: structured logging
+            console.log(
+              JSON.stringify({
+                type: "idp_webhook_processed",
+                event: "organization.deleted",
+                timestamp: new Date().toISOString(),
+              }),
+            );
+            break;
+          default:
+            console.warn(
+              `Unknown IDP event type: ${payload.eventType.slice(0, 64)}`,
+            );
+        }
+
+        set.status = 200;
+        return { received: true };
+      } catch (err) {
+        console.error("Error processing IDP webhook:", describeError(err));
+        set.status = 500;
+        return { error: "Internal Server Error" };
+      }
+    },
+    {
+      parse: "text",
+      headers: t.Object({
+        "x-idp-signature": t.Optional(t.String()),
+        "x-idp-event": t.Optional(t.String()),
+      }),
+    },
+  );
+
+const idpWebhook = createIdpWebhook({
+  db: dbPool,
+  secret: AUTH_WEBHOOK_SECRET,
+});
 
 export default idpWebhook;

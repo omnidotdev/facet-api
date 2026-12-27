@@ -1,13 +1,57 @@
 import { useGenericAuth } from "@envelop/generic-auth";
 import { AuthenticationError } from "@omnidotdev/providers";
+import { upsertActiveUser } from "@omnidotdev/providers/deleted-identity";
+import { DrizzleQueryError, eq } from "drizzle-orm";
 
 import { accessTokenVerifier } from "lib/auth/authenticateUser";
 import { userTable } from "lib/db/schema";
+import { describeError } from "lib/logging/describeError";
 
 import type { ResolveUserFn } from "@envelop/generic-auth";
 import type { AccessTokenVerifier } from "@omnidotdev/providers";
 import type { InsertUser, SelectUser } from "lib/db/schema";
 import type { GraphQLContext } from "lib/graphql/createGraphqlContext";
+
+/**
+ * Create or refresh the signed-in user.
+ *
+ * An existing user is refreshed with no identity lock: `user.deleted` records
+ * the account and deletes its user in one transaction, so a user found here
+ * belongs to an account not yet deleted. A missing one is created under the
+ * identity lock, and refused once the account was deleted, since its token can
+ * outlive the deletion. Every path that creates a user row must go through
+ * `upsertActiveUser`, or the lookup would let a deleted account back in
+ * @returns The user, or null once the account was deleted
+ */
+const recordUser = async (
+  db: GraphQLContext["db"],
+  insertedUser: InsertUser,
+): Promise<SelectUser | null> => {
+  const { identityProviderId, ...rest } = insertedUser;
+  const refreshed = { ...rest, updatedAt: new Date().toISOString() };
+
+  const [existing] = await db
+    .update(userTable)
+    .set(refreshed)
+    .where(eq(userTable.identityProviderId, identityProviderId))
+    .returning();
+
+  if (existing) return existing;
+
+  return upsertActiveUser(db, identityProviderId, async (tx) => {
+    const [user] = await tx
+      .insert(userTable)
+      .values(insertedUser)
+      .onConflictDoUpdate({
+        target: userTable.identityProviderId,
+        set: refreshed,
+      })
+      .returning();
+    if (!user) throw new Error("user upsert returned no row");
+
+    return user;
+  });
+};
 
 /**
  * Create the user resolver: validate the bearer token with the given verifier
@@ -49,26 +93,21 @@ export const createResolveUser =
         identityProviderId: claims.sub,
       };
 
-      const { identityProviderId, ...rest } = insertedUser;
+      const user = await recordUser(ctx.db, insertedUser);
 
-      const [user] = await ctx.db
-        .insert(userTable)
-        .values(insertedUser)
-        .onConflictDoUpdate({
-          target: userTable.identityProviderId,
-          set: {
-            ...rest,
-            updatedAt: new Date().toISOString(),
-          },
-        })
-        .returning();
+      if (!user)
+        console.warn("[Auth] Sign-in refused: the account was deleted");
 
       return user;
     } catch (err) {
       if (err instanceof AuthenticationError) {
         console.error(`[Auth] ${err.code}: ${err.message}`);
       } else {
-        console.error("[Auth] Unexpected error:", err);
+        // a query error's message carries the account id
+        console.error(
+          "[Auth] Unexpected error:",
+          err instanceof DrizzleQueryError ? describeError(err) : err,
+        );
       }
 
       return null;

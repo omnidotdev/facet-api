@@ -3,6 +3,7 @@ import {
   extractOrgClaims,
   resolveAccessTokenMode,
 } from "@omnidotdev/providers";
+import { isDeletedIdentity } from "@omnidotdev/providers/deleted-identity";
 
 import {
   AUTH_AUDIENCE,
@@ -10,6 +11,8 @@ import {
   AUTH_BASE_URL,
   AUTH_CLIENT_IDS,
 } from "lib/config/env.config";
+import { dbPool } from "lib/db";
+import { describeError } from "lib/logging/describeError";
 
 import type {
   AccessTokenVerifier,
@@ -170,5 +173,32 @@ export const createAuthenticateUser =
     }
   };
 
+/**
+ * Refuse a deleted account, whose token can outlive it. The managed AI routes
+ * act on the token alone (they bill a workspace and store prompts), so no
+ * missing user row stops them. Fails closed when the check cannot run
+ * @param authenticate - Identity resolver to guard
+ * @param isDeleted - Whether an account was deleted
+ */
+export const refuseDeletedAccounts =
+  (
+    authenticate: Authenticate,
+    isDeleted: (userId: string) => Promise<boolean>,
+  ): Authenticate =>
+  async (request) => {
+    const user = await authenticate(request);
+    if (!user) return null;
+
+    try {
+      return (await isDeleted(user.userId)) ? null : user;
+    } catch (err) {
+      console.error("[Auth] Deleted account check failed:", describeError(err));
+      return null;
+    }
+  };
+
 /** Resolve the signed-in Omni identity for a request with the server's verifier */
-export const authenticateUser = createAuthenticateUser(accessTokenVerifier);
+export const authenticateUser = refuseDeletedAccounts(
+  createAuthenticateUser(accessTokenVerifier),
+  (userId) => isDeletedIdentity(dbPool, userId),
+);
