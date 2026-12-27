@@ -19,7 +19,12 @@ import type { AccessTokenVerifier } from "@omnidotdev/providers";
  */
 const resolveWith = async (verifier: AccessTokenVerifier, token: string) => {
   const stored: string[] = [];
-  const db = {
+  const tx = {
+    // the identity lock, then no deletion record
+    execute: async () => ({ rows: [{ isolation: "read committed" }] }),
+    select: () => ({
+      from: () => ({ where: () => ({ limit: async () => [] }) }),
+    }),
     insert: () => ({
       values: (row: { identityProviderId: string }) => ({
         onConflictDoUpdate: () => ({
@@ -32,6 +37,13 @@ const resolveWith = async (verifier: AccessTokenVerifier, token: string) => {
         }),
       }),
     }),
+  };
+  const db = {
+    // no user yet
+    update: () => ({
+      set: () => ({ where: () => ({ returning: async () => [] }) }),
+    }),
+    transaction: async (work: (t: typeof tx) => Promise<unknown>) => work(tx),
   };
   const request = new Request("http://test/graphql", {
     headers: { authorization: `Bearer ${token}` },
