@@ -5,6 +5,7 @@ import { Elysia, t } from "elysia";
 import { BILLING_WEBHOOK_SECRET } from "lib/config/env.config";
 import describeError from "lib/logging/describeError";
 import { billing } from "lib/providers";
+import parseJsonObject from "lib/util/parseJsonObject";
 
 interface BillingWebhookPayload {
   eventType: string;
@@ -55,8 +56,11 @@ const verifySignature = (
  */
 const billingWebhook = new Elysia().post(
   "/billing",
-  async ({ request, headers, set }) => {
+  async ({ body: rawBody, headers, set }) => {
     const signature = headers["x-billing-signature"];
+    // The signature covers the raw bytes, so the body is taken as text: with
+    // the server's other hooks in place it is read before this runs
+    const payload = typeof rawBody === "string" ? rawBody : "";
 
     // Without a secret no sender can be authenticated, so nothing is accepted
     if (!BILLING_WEBHOOK_SECRET) {
@@ -71,14 +75,16 @@ const billingWebhook = new Elysia().post(
     }
 
     try {
-      const rawBody = await request.text();
-
-      if (!verifySignature(rawBody, signature, BILLING_WEBHOOK_SECRET)) {
+      if (!verifySignature(payload, signature, BILLING_WEBHOOK_SECRET)) {
         set.status = 401;
         return { error: "Invalid signature" };
       }
 
-      const body = JSON.parse(rawBody) as BillingWebhookPayload;
+      const body = parseJsonObject<BillingWebhookPayload>(payload);
+      if (!body) {
+        set.status = 400;
+        return { error: "Invalid body" };
+      }
 
       // Handle events - invalidate local cache
       switch (body.eventType) {
@@ -104,6 +110,7 @@ const billingWebhook = new Elysia().post(
     headers: t.Object({
       "x-billing-signature": t.Optional(t.String()),
     }),
+    parse: "text",
   },
 );
 

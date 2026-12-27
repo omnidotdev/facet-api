@@ -44,6 +44,7 @@ import { createGenerationJobStore } from "lib/jobs/generationJobStore";
 import { createGenerationWorker } from "lib/jobs/generationWorker";
 import { createUserTokenHandoff } from "lib/jobs/userTokenHandoff";
 import describeError from "lib/logging/describeError";
+import safeYogaLogger from "lib/logging/safeYogaLogger";
 import { createPlatformConsentClient } from "lib/platform/consentClient";
 import { billing, events } from "lib/providers";
 import { refundingRateLimit } from "lib/rateLimit/refundingRateLimit";
@@ -347,6 +348,8 @@ const app = new Elysia({
       schema,
       context: createGraphqlContext,
       graphiql: isDevEnv,
+      // without the messages of the errors it masks
+      logging: safeYogaLogger,
       plugins: [
         ...armorPlugin,
         createAuthenticationPlugin(),

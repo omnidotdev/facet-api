@@ -1,3 +1,5 @@
+import { createHmac } from "node:crypto";
+
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 
 import { http, passthrough } from "msw";
@@ -5,12 +7,13 @@ import { http, passthrough } from "msw";
 import { mswServer } from "test/setup/mswServer";
 
 /**
- * The server itself, started as it runs, with one failing route added (see
- * failingRoute.ts): an unexpected error answers one generic message, and the
+ * The server itself, started as it runs, with a failing route and a
+ * failing GraphQL field added (see failingRoute.ts and failingField.ts): an unexpected error answers one generic message, and the
  * log says only what the error is
  */
 
 const ORIGIN = "https://app.test";
+const BILLING_SECRET = "test-billing-webhook-secret";
 
 describe("the server", () => {
   let server: Bun.Subprocess<"ignore", "pipe", "pipe">;
@@ -29,6 +32,8 @@ describe("the server", () => {
         process.execPath,
         "--preload",
         "./src/test/util/failingRoute.ts",
+        "--preload",
+        "./src/test/util/failingField.ts",
         "src/server.ts",
       ],
       {
@@ -36,7 +41,10 @@ describe("the server", () => {
           ...process.env,
           NODE_ENV: "test",
           AUTH_WEBHOOK_SECRET: "test-idp-webhook-secret",
+          BILLING_WEBHOOK_SECRET: BILLING_SECRET,
           CORS_ALLOWED_ORIGINS: ORIGIN,
+          // The failing field is asked for signed out
+          PROTECT_ROUTES: "false",
           PORT: "0",
         },
         stdin: "ignore",
@@ -96,5 +104,39 @@ describe("the server", () => {
       body: "{}",
     });
     expect(unsigned.status).toBe(401);
+  });
+
+  test("logs a masked GraphQL error without its message", async () => {
+    const response = await fetch(`${baseUrl}/graphql`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ query: "{ testFails }" }),
+    });
+    const body = await response.text();
+
+    expect(body).toContain("Unexpected error.");
+    expect(body).not.toMatch(/private|secret-token/i);
+
+    while (!log.includes("failingField.ts")) await Bun.sleep(10);
+    expect(log).not.toMatch(/private|secret-token|failed query/i);
+  });
+
+  test.each([
+    ["/webhooks/billing", "x-billing-signature", BILLING_SECRET],
+  ])("%s refuses a signed body that is not a JSON object", async (path, header, secret) => {
+    const deliver = (body: string) =>
+      fetch(`${baseUrl}${path}`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          [header]: createHmac("sha256", secret).update(body).digest("hex"),
+        },
+        body,
+      }).then(({ status }) => status);
+
+    expect(await deliver("not json")).toBe(400);
+    expect(await deliver("null")).toBe(400);
+    // An event it does not act on is acknowledged
+    expect(await deliver('{"eventType":"test.ignored"}')).toBe(200);
   });
 });
