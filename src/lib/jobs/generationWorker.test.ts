@@ -404,7 +404,9 @@ describe("generation worker", () => {
     store.succeed = succeed;
 
     expect(rows[0]).toMatchObject({ status: "failed", errorCode: "failed" });
-    expect(logs.some((l) => l.includes("db write failed"))).toBe(true);
+    // what the error is, never its message
+    expect(logs.some((l) => l.endsWith(" failed: Error"))).toBe(true);
+    expect(logs.join("\n")).not.toContain("db write failed");
   });
 
   test("a job dismissed while running drops its result", async () => {

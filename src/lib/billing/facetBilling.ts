@@ -19,6 +19,8 @@
  * subscriber into a free user with a separate balance inside Facet
  */
 
+import describeError from "lib/logging/describeError";
+
 import type { BillingProvider } from "@omnidotdev/providers";
 import type { SynapseBillingEntity } from "@omnidotdev/providers/ai";
 
@@ -197,9 +199,7 @@ export const createFundingResolver = (
       }
       return funding;
     } catch (err) {
-      report(
-        `funding lookup failed: ${err instanceof Error ? err.message : "unknown error"}`,
-      );
+      report(`funding lookup failed: ${describeError(err)}`);
       return NOT_FUNDED;
     }
   };

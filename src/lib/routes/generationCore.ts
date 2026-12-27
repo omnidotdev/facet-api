@@ -1,6 +1,7 @@
 import { refundReturnedAnswer } from "lib/billing/answerRefunds";
 import { chargedCall } from "lib/billing/generationRefunds";
 import { getAiConfig } from "lib/config/ai.config";
+import describeError from "lib/logging/describeError";
 import {
   buildEditMessages,
   buildRefineMessages,
@@ -300,9 +301,6 @@ type GenerationOutcome =
   | { ok: true; code: string }
   | { ok: false; status: number; reason: GenerateReason };
 
-const errorText = (err: unknown) =>
-  err instanceof Error ? err.message : "unknown error";
-
 /** Model calls per generation: the first answer, and one more when it cannot be used */
 const MAX_ANSWER_ATTEMPTS = 2;
 
@@ -435,7 +433,7 @@ export const runGeneration = async (
         ...(userToken ? { userToken } : {}),
       });
     } catch (err) {
-      logFailure(err instanceof Error ? err.message : "unknown upstream error");
+      logFailure(`gateway call failed: ${describeError(err)}`);
       // an unusable first answer is refunded when asking again fails
       await refund(calls, "generation_failed");
       // BYOK failures stay generic; a managed refusal maps the gateway status
@@ -502,7 +500,7 @@ export const runGeneration = async (
         call: chargedCall(result),
       })
       .catch((err: unknown) => {
-        logFailure(`charge record failed: ${errorText(err)}`);
+        logFailure(`charge record failed: ${describeError(err)}`);
       });
   }
 
@@ -527,7 +525,7 @@ export const runGeneration = async (
       ...(userId ? { subject: userId } : {}),
     })
     .catch((err: unknown) => {
-      logFailure(`event emit failed: ${errorText(err)}`);
+      logFailure(`event emit failed: ${describeError(err)}`);
     });
 
   return settle({ ok: true, code });

@@ -4,6 +4,7 @@ import {
   readBearerToken,
   signedOutUnlessUnavailable,
 } from "lib/auth/authenticateUser";
+import describeError from "lib/logging/describeError";
 
 /**
  * POST /consent - set the caller's "Help improve Omni's AI" switch.
@@ -82,11 +83,7 @@ export const createConsentRoute = (deps: ConsentDeps) =>
     try {
       await deps.setConsent(accessToken, input.consent);
     } catch (err) {
-      logFailure(
-        `consent ledger write failed: ${
-          err instanceof Error ? err.message : "unknown error"
-        }`,
-      );
+      logFailure(`consent ledger write failed: ${describeError(err)}`);
       set.status = 500;
       return { error: MESSAGES.failed };
     }

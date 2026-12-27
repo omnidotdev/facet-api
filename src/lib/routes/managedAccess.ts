@@ -9,6 +9,7 @@ import {
   workspaceBillingEntity,
 } from "lib/billing/facetBilling";
 import { getAiConfig } from "lib/config/ai.config";
+import describeError from "lib/logging/describeError";
 
 import type { SpendBreaker } from "@omnidotdev/providers";
 import type { Authenticate } from "lib/auth/authenticateUser";
@@ -91,9 +92,6 @@ export interface ManagedGrant {
 type ManagedAccess =
   | ManagedGrant
   | { ok: false; status: 401 | 402 | 403 | 503; reason: ManagedDenial };
-
-const errorText = (err: unknown) =>
-  err instanceof Error ? err.message : "unknown error";
 
 /**
  * Whether the free-tier daily breaker applies to a call: only to a non-paying
@@ -217,7 +215,7 @@ export const provisionManagedKey = async (
     );
     return { ok: true, apiKey };
   } catch (err) {
-    logFailure(`managed key provisioning failed: ${errorText(err)}`);
+    logFailure(`managed key provisioning failed: ${describeError(err)}`);
     // Synapse refuses provisioning with 403 when the workspace's plan does not
     // grant API access; anything else is an outage
     if (err instanceof SynapseProvisionError && err.status === 403) {
@@ -268,6 +266,6 @@ export const recordFreeSpend = async (
   try {
     await breaker.record(costCents);
   } catch (err) {
-    logFailure(`breaker record failed: ${errorText(err)}`);
+    logFailure(`breaker record failed: ${describeError(err)}`);
   }
 };

@@ -1,4 +1,5 @@
 import {
+  AuthenticationError,
   createAccessTokenVerifier,
   extractOrgClaims,
   resolveAccessTokenMode,
@@ -12,7 +13,8 @@ import {
   AUTH_CLIENT_IDS,
 } from "lib/config/env.config";
 import { dbPool } from "lib/db";
-import { describeError } from "lib/logging/describeError";
+import { isTokenRefused } from "lib/graphql/sessionErrors";
+import describeError from "lib/logging/describeError";
 import { ERROR_CODES } from "lib/routes/errorCodes";
 
 import type {
@@ -142,8 +144,9 @@ export const resolvePersonalWorkspace = (
  * user's personal workspace (see `resolvePersonalWorkspace`) and carry the
  * account's AI-training decision (see `resolveAiTrainingConsent`).
  *
- * Returns null for any missing, malformed, or unverifiable credential so the
- * caller can answer a generic 401 without leaking why
+ * Returns null for a missing, malformed, or refused credential so the caller can
+ * answer a generic 401 without leaking why. Throws {@link IdentityUnavailableError}
+ * when the token could not be checked
  * @param verifier - Bearer token verifier
  */
 export const createAuthenticateUser =
@@ -166,11 +169,16 @@ export const createAuthenticateUser =
       };
     } catch (err) {
       console.error(
-        `[generate] identity resolution failed: ${
-          err instanceof Error ? err.message : "unknown error"
-        }`,
+        "[Auth] Identity resolution failed:",
+        err instanceof AuthenticationError
+          ? `${err.code}: ${err.message}`
+          : describeError(err),
       );
-      return null;
+      // Only a refused token reads as signed out. When the identity provider
+      // cannot answer, the caller may well be signed in
+      if (isTokenRefused(err)) return null;
+
+      throw new IdentityUnavailableError();
     }
   };
 

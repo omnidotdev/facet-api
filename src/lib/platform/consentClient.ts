@@ -63,7 +63,10 @@ export const createPlatformConsentClient = (
     });
 
     if (!response.ok) {
-      throw new Error(`platform consent API error: ${response.status}`);
+      throw Object.assign(
+        new Error(`platform consent API error: ${response.status}`),
+        { status: response.status },
+      );
     }
 
     const json = (await response.json()) as {
