@@ -1,6 +1,9 @@
 import { Elysia } from "elysia";
 
-import { readBearerToken } from "lib/auth/authenticateUser";
+import {
+  readBearerToken,
+  signedOutUnlessUnavailable,
+} from "lib/auth/authenticateUser";
 
 /**
  * POST /consent - set the caller's "Help improve Omni's AI" switch.
@@ -58,7 +61,9 @@ export const createConsentRoute = (deps: ConsentDeps) =>
 
     // 2. the switch belongs to an account: an unauthenticated request has no
     // one to record it against, so it is refused
-    const identity = await deps.authenticate(request).catch(() => null);
+    const identity = await deps
+      .authenticate(request)
+      .catch(signedOutUnlessUnavailable);
     const accessToken = readBearerToken(request);
     if (!identity || !accessToken) {
       set.status = 401;

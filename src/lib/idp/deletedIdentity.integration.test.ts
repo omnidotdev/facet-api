@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import { createHmac, randomUUID } from "node:crypto";
 
+import { cors } from "@elysiajs/cors";
 import {
   deletedIdentityContractMismatches,
   deletedIdentityHash,
@@ -8,6 +9,7 @@ import {
   lockIdentity,
 } from "@omnidotdev/providers/deleted-identity";
 import { eq, sql } from "drizzle-orm";
+import { Elysia } from "elysia";
 import { schema } from "generated/graphql/schema.executable";
 import { printSchema } from "graphql";
 import { createTestDatabase } from "test/setup/createTestDatabase";
@@ -24,6 +26,12 @@ import {
 import { deletedIdentityTable, userTable } from "lib/db/schema";
 import { createResolveUser } from "lib/graphql/plugins/authentication.plugin";
 import { createIdpWebhook } from "lib/idp/webhooks";
+import { createCapabilitiesRoute } from "lib/routes/capabilities";
+import { createConsentRoute } from "lib/routes/consent";
+import { createCritiqueRoute } from "lib/routes/critique";
+import { createGenerateRoute } from "lib/routes/generate";
+import { createGenerationsRoute } from "lib/routes/generations";
+import { createImportRoute } from "lib/routes/import";
 
 import type { AccessTokenVerifier } from "@omnidotdev/providers";
 import type { TestDatabase } from "test/setup/createTestDatabase";
@@ -274,29 +282,132 @@ describe.skipIf(!canRun)("the deletion record", () => {
   });
 });
 
-describe.skipIf(!canRun)("the managed AI routes", () => {
-  test("refuse a deleted account's token, which resolves no user row", async () => {
+/** Managed AI has to be configured for its routes to reach the sign-in check */
+const MANAGED_ENV = {
+  SYNAPSE_API_URL: "https://api.synapse.test",
+  SYNAPSE_GATEWAY_SECRET: "gw-secret",
+};
+const savedEnv: Record<string, string | undefined> = {};
+
+beforeAll(() => {
+  for (const [key, value] of Object.entries(MANAGED_ENV)) {
+    savedEnv[key] = process.env[key];
+    process.env[key] = value;
+  }
+});
+
+afterAll(() => {
+  for (const [key, value] of Object.entries(savedEnv)) {
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
+});
+
+/** The signed-in routes, mounted behind CORS as the server mounts them */
+const routesWith = (isDeleted: (userId: string) => Promise<boolean>) => {
+  const authenticate = refuseDeletedAccounts(
+    createAuthenticateUser(verifier),
+    isDeleted,
+  );
+  // refused before any other dependency is reached
+  const deps = {
+    authenticate,
+    rateLimiter: { allow: () => true },
+    provisioner: {},
+  };
+
+  return new Elysia()
+    .use(cors({ origin: "https://facet.test" }))
+    .use(createGenerateRoute(deps as never))
+    .use(createCritiqueRoute(deps as never))
+    .use(createGenerationsRoute(deps as never))
+    .use(createImportRoute(deps as never))
+    .use(createConsentRoute(deps))
+    .use(createCapabilitiesRoute(deps as never));
+};
+
+const SIGNED_IN_ROUTES: [method: string, path: string, body?: unknown][] = [
+  ["POST", "/generate", { prompt: "a cube" }],
+  ["POST", "/generations", { prompt: "a cube" }],
+  [
+    "POST",
+    "/critique",
+    {
+      prompt: "a cube",
+      code: "cube(1)",
+      image: { mediaType: "image/png", data: "AAAA" },
+    },
+  ],
+  ["GET", "/generations"],
+  ["GET", `/generations/${randomUUID()}`],
+  ["DELETE", `/generations/${randomUUID()}`],
+  ["POST", "/generate/failed", { generationId: "g", code: "cube(1)" }],
+  ["POST", "/import", { url: "https://art.test/a.svg" }],
+  ["POST", "/consent", { consent: true }],
+];
+
+const callAs = (
+  app: ReturnType<typeof routesWith>,
+  identity: string,
+  [method, path, body]: (typeof SIGNED_IN_ROUTES)[number],
+) =>
+  app.handle(
+    new Request(`http://test${path}`, {
+      method,
+      headers: {
+        authorization: `Bearer ${identity}`,
+        origin: "https://facet.test",
+        ...(body !== undefined && { "content-type": "application/json" }),
+      },
+      ...(body !== undefined && { body: JSON.stringify(body) }),
+    }),
+  );
+
+describe.skipIf(!canRun)("the signed-in REST routes", () => {
+  test("answer 401 for a deleted account's token, which resolves no user row", async () => {
     const identity = randomUUID();
+    await deleteAccount(identity);
+    const app = routesWith((userId) => isDeletedIdentity(ctx.db, userId));
+
+    for (const route of SIGNED_IN_ROUTES)
+      expect((await callAs(app, identity, route)).status).toBe(401);
+
+    const probe = await callAs(app, identity, ["GET", "/capabilities"]);
+    expect(await probe.json()).toMatchObject({ signedIn: false });
+  });
+
+  test("let another account through", async () => {
+    await deleteAccount(randomUUID());
     const authenticate = refuseDeletedAccounts(
       createAuthenticateUser(verifier),
       (userId) => isDeletedIdentity(ctx.db, userId),
     );
+    const identity = randomUUID();
 
     expect((await authenticate(requestAs(identity)))?.userId).toBe(identity);
-    await deleteAccount(identity);
-    expect(await authenticate(requestAs(identity))).toBeNull();
   });
+});
 
-  test("refuse everyone while the check cannot run", async () => {
+describe("the signed-in REST routes while the check cannot run", () => {
+  test("refuse everyone with a 503, never a 401 that signs them out", async () => {
     const error = spyOn(console, "error").mockImplementation(() => {});
     try {
-      const authenticate = refuseDeletedAccounts(
-        createAuthenticateUser(verifier),
-        async () => {
-          throw new Error("database unavailable");
-        },
-      );
-      expect(await authenticate(requestAs(randomUUID()))).toBeNull();
+      const app = routesWith(async () => {
+        throw new Error("database unavailable");
+      });
+
+      for (const route of [
+        ...SIGNED_IN_ROUTES,
+        ["GET", "/capabilities"] as [string, string],
+      ]) {
+        const response = await callAs(app, randomUUID(), route);
+        expect(response.status).toBe(503);
+        expect(await response.json()).toMatchObject({ code: "unavailable" });
+        // without it the browser hides the response from the app
+        expect(response.headers.get("access-control-allow-origin")).toBe(
+          "https://facet.test",
+        );
+      }
     } finally {
       error.mockRestore();
     }

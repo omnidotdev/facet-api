@@ -13,6 +13,7 @@ import {
 } from "lib/config/env.config";
 import { dbPool } from "lib/db";
 import { describeError } from "lib/logging/describeError";
+import { ERROR_CODES } from "lib/routes/errorCodes";
 
 import type {
   AccessTokenVerifier,
@@ -174,9 +175,38 @@ export const createAuthenticateUser =
   };
 
 /**
+ * The caller's account could not be checked. Elysia answers a route that lets
+ * it through with this 503, never a 401: clients take a 401 as an expired
+ * session and sign the user out
+ */
+export class IdentityUnavailableError extends Error {
+  readonly status = 503;
+
+  toResponse() {
+    return Response.json(
+      {
+        error: "This is temporarily unavailable. Please try again later.",
+        code: ERROR_CODES.unavailable,
+      },
+      { status: this.status },
+    );
+  }
+}
+
+/**
+ * Read a failed identity resolution as signed out, unless the account could
+ * not be checked, which is no answer about the caller
+ */
+export const signedOutUnlessUnavailable = (err: unknown): null => {
+  if (err instanceof IdentityUnavailableError) throw err;
+  return null;
+};
+
+/**
  * Refuse a deleted account, whose token can outlive it. The managed AI routes
  * act on the token alone (they bill a workspace and store prompts), so no
- * missing user row stops them. Fails closed when the check cannot run
+ * missing user row stops them. Fails closed when the check cannot run, by
+ * throwing {@link IdentityUnavailableError}
  * @param authenticate - Identity resolver to guard
  * @param isDeleted - Whether an account was deleted
  */
@@ -193,7 +223,7 @@ export const refuseDeletedAccounts =
       return (await isDeleted(user.userId)) ? null : user;
     } catch (err) {
       console.error("[Auth] Deleted account check failed:", describeError(err));
-      return null;
+      throw new IdentityUnavailableError();
     }
   };
 

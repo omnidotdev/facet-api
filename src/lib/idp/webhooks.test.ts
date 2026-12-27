@@ -137,6 +137,8 @@ describe("IDP webhook", () => {
       "{}",
       JSON.stringify({ eventType: "user.deleted" }),
       JSON.stringify({ eventType: "user.deleted", userId: "" }),
+      JSON.stringify({ eventType: "organization.deleted" }),
+      JSON.stringify({ eventType: "organization.deleted", organizationId: "" }),
     ])
       expect((await post(app, body, sign(body))).status).toBe(400);
 

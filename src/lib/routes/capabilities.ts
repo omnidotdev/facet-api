@@ -1,6 +1,7 @@
 import { creditsFromBalanceUsd } from "@omnidotdev/providers";
 import { Elysia } from "elysia";
 
+import { signedOutUnlessUnavailable } from "lib/auth/authenticateUser";
 import {
   getWorkspaceCreditBalance,
   resolveManagedEligibility,
@@ -63,7 +64,9 @@ interface CapabilitiesDeps {
 export const createCapabilitiesRoute = (deps: CapabilitiesDeps) =>
   new Elysia().get("/capabilities", async ({ request }) => {
     const cfg = getAiConfig();
-    const identity = await deps.authenticate(request).catch(() => null);
+    const identity = await deps
+      .authenticate(request)
+      .catch(signedOutUnlessUnavailable);
 
     // Mirror the managed gate in the generate route: managed is available when
     // provisioning is configured, the user is signed in, either no whitelist

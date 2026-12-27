@@ -178,7 +178,13 @@ export const createIdpWebhook = ({
             );
             break;
           }
-          case "organization.deleted":
+          case "organization.deleted": {
+            const { organizationId } = payload as OrganizationDeletedPayload;
+            if (typeof organizationId !== "string" || !organizationId) {
+              set.status = 400;
+              return { error: "Invalid payload" };
+            }
+
             // biome-ignore lint/suspicious/noConsole: structured logging
             console.log(
               JSON.stringify({
@@ -188,6 +194,7 @@ export const createIdpWebhook = ({
               }),
             );
             break;
+          }
           default:
             console.warn(
               `Unknown IDP event type: ${payload.eventType.slice(0, 64)}`,
