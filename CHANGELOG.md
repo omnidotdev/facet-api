@@ -1,5 +1,29 @@
 # @omnidotdev/facet-api
 
+## 0.6.0
+
+### Minor Changes
+
+- [#81](https://github.com/omnidotdev/facet-api/pull/81) [`3ddd2e7`](https://github.com/omnidotdev/facet-api/commit/3ddd2e74ea077beffc9f4461e2accd7b1b62ea47) Thanks [@coopbri](https://github.com/coopbri)! - Help improve Facet's AI is now Help improve Omni's AI, one switch for every Omni product, kept in your Omni account settings.
+
+### Patch Changes
+
+- [#82](https://github.com/omnidotdev/facet-api/pull/82) [`035c47e`](https://github.com/omnidotdev/facet-api/commit/035c47e6e05492a0b44e3dea85a11c288f4c738c) Thanks [@coopbri](https://github.com/coopbri)! - Rate limits now apply per client instead of being shared by everyone behind the proxy, counting IPv6 addresses by their /64 network.
+
+- [#85](https://github.com/omnidotdev/facet-api/pull/85) [`8f9b24b`](https://github.com/omnidotdev/facet-api/commit/8f9b24b380f82e2251413bab1547d160e7037b6d) Thanks [@coopbri](https://github.com/coopbri)! - Unexpected errors now answer with a short generic message, and a brief sign-in service outage no longer reads as being signed out.
+
+- [#77](https://github.com/omnidotdev/facet-api/pull/77) [`90adc8b`](https://github.com/omnidotdev/facet-api/commit/90adc8b6e8c2eb8935beb7a25cf6dc8ddcadd5e7) Thanks [@coopbri](https://github.com/coopbri)! - Security: dependency update. The GraphQL server now runs GraphQL Yoga 5, the version the API is built and tested against, instead of an older copy with an unpatched dependency advisory. Errors for malformed or invalid GraphQL requests now include an error code (`extensions.code`)
+
+- [#82](https://github.com/omnidotdev/facet-api/pull/82) [`035c47e`](https://github.com/omnidotdev/facet-api/commit/035c47e6e05492a0b44e3dea85a11c288f4c738c) Thanks [@coopbri](https://github.com/coopbri)! - Facet now accepts only EdDSA-signed sign-in tokens, matching Omni's identity service.
+
+- [#79](https://github.com/omnidotdev/facet-api/pull/79) [`7d42151`](https://github.com/omnidotdev/facet-api/commit/7d42151bb18cb03f19f963ea8d6cc3f456b9f8d6) Thanks [@coopbri](https://github.com/coopbri)! - Server logs no longer include error messages from failed GraphQL requests or lost database connections. Plan changes sent by the billing service now apply right away.
+
+- [#80](https://github.com/omnidotdev/facet-api/pull/80) [`0919fd3`](https://github.com/omnidotdev/facet-api/commit/0919fd3de4bf8540314fd586ad5cea3817d20746) Thanks [@coopbri](https://github.com/coopbri)! - Importing an SVG or image from a URL now connects only to the address that passed the safety check, so a link cannot switch its DNS answer to reach a private network.
+
+- [#82](https://github.com/omnidotdev/facet-api/pull/82) [`035c47e`](https://github.com/omnidotdev/facet-api/commit/035c47e6e05492a0b44e3dea85a11c288f4c738c) Thanks [@coopbri](https://github.com/coopbri)! - Facet now records requests made with sign-in tokens issued for other apps. Nothing is refused yet.
+
+- [#84](https://github.com/omnidotdev/facet-api/pull/84) [`20535c6`](https://github.com/omnidotdev/facet-api/commit/20535c6d382d706c980b8b143b5c21084d5612c7) Thanks [@coopbri](https://github.com/coopbri)! - Deleting your Omni account now deletes what Facet keeps for it.
+
 ## 0.5.0
 
 ### Minor Changes
