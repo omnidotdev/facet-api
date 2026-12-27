@@ -1,11 +1,12 @@
 import { useGenericAuth } from "@envelop/generic-auth";
 import { AuthenticationError } from "@omnidotdev/providers";
 import { upsertActiveUser } from "@omnidotdev/providers/deleted-identity";
-import { DrizzleQueryError, eq } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 
 import { accessTokenVerifier } from "lib/auth/authenticateUser";
 import { userTable } from "lib/db/schema";
-import { describeError } from "lib/logging/describeError";
+import { isTokenRefused, sessionUnavailable } from "lib/graphql/sessionErrors";
+import describeError from "lib/logging/describeError";
 
 import type { ResolveUserFn } from "@envelop/generic-auth";
 import type { AccessTokenVerifier } from "@omnidotdev/providers";
@@ -103,14 +104,15 @@ export const createResolveUser =
       if (err instanceof AuthenticationError) {
         console.error(`[Auth] ${err.code}: ${err.message}`);
       } else {
-        // a query error's message carries the account id
-        console.error(
-          "[Auth] Unexpected error:",
-          err instanceof DrizzleQueryError ? describeError(err) : err,
-        );
+        console.error("[Auth] Unexpected error:", describeError(err));
       }
 
-      return null;
+      // A refused token reads as signed out. Anything else (the identity
+      // provider or the database failing) says nothing about the caller, so the
+      // request fails and their session is kept
+      if (isTokenRefused(err)) return null;
+
+      throw sessionUnavailable();
     }
   };
 

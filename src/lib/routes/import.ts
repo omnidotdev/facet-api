@@ -2,6 +2,7 @@ import { Elysia } from "elysia";
 
 import { fetchImport as defaultFetchImport } from "lib/import/fetchImport";
 import { ImportError } from "lib/import/ssrf";
+import describeError from "lib/logging/describeError";
 import { clientIp } from "lib/routes/clientIp";
 
 import type { RateLimiter } from "lib/cost/rateLimit";
@@ -77,7 +78,7 @@ export const createImportRoute = (deps: ImportDeps) => {
         set.status = err.status;
         return { error: err.message };
       }
-      logFailure(err instanceof Error ? err.message : "unknown import error");
+      logFailure(`import failed: ${describeError(err)}`);
       set.status = 502;
       return { error: MESSAGES.failed };
     }

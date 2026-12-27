@@ -25,6 +25,7 @@ import {
 
 import {
   AI_TRAINING_CLAIM,
+  IdentityUnavailableError,
   authenticateUser,
   createAuthenticateUser,
   readBearerToken,
@@ -250,7 +251,7 @@ describe("access token policy on the managed AI routes", () => {
     ).toBeNull();
   });
 
-  test("a userinfo outage keeps a recently verified token and refuses an unknown one", async () => {
+  test("a userinfo outage keeps a recently verified token and is unavailable to an unknown one", async () => {
     const token = opaqueToken("opaque-outage", FACET_APP_CLIENT);
     const unknown = opaqueToken("opaque-unknown-outage", FACET_APP_CLIENT);
     const authenticate = createAuthenticateUser(
@@ -261,12 +262,15 @@ describe("access token policy on the managed AI routes", () => {
     expect((await authenticate(bearer(token)))?.userId).toBe("user-1");
 
     // userinfo goes down past the 30 second cache: the token's last verified
-    // claims carry it through, while a token never verified is refused
+    // claims carry it through, while one never verified
+    // cannot be checked, which is no answer about the caller
     userinfoState.down = true;
     setSystemTime(new Date(start + 31_000));
 
     expect((await authenticate(bearer(token)))?.userId).toBe("user-1");
-    expect(await quietly(() => authenticate(bearer(unknown)))).toBeNull();
+    await expect(
+      quietly(() => authenticate(bearer(unknown))),
+    ).rejects.toBeInstanceOf(IdentityUnavailableError);
   });
   test("refuses a JWT signed with anything but EdDSA, Gatekeeper's algorithm", async () => {
     const token = await rs256Jwt(AUDIENCE);

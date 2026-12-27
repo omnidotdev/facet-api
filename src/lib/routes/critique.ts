@@ -2,6 +2,7 @@ import { Elysia } from "elysia";
 
 import { chargedCall } from "lib/billing/generationRefunds";
 import { getAiConfig } from "lib/config/ai.config";
+import describeError from "lib/logging/describeError";
 import { clientIp } from "lib/routes/clientIp";
 import { ERROR_CODES } from "lib/routes/errorCodes";
 import {
@@ -269,9 +270,7 @@ export const createCritiqueRoute = (deps: CritiqueDeps) =>
           ...(userToken ? { userToken } : {}),
         });
       } catch (err) {
-        logFailure(
-          err instanceof Error ? err.message : "unknown upstream error",
-        );
+        logFailure(`gateway call failed: ${describeError(err)}`);
         // an unreadable first verdict is refunded when asking again fails
         await refund("generation_failed");
         const failure = grant
@@ -334,11 +333,7 @@ export const createCritiqueRoute = (deps: CritiqueDeps) =>
         ...(userId ? { subject: userId } : {}),
       })
       .catch((err: unknown) => {
-        logFailure(
-          `event emit failed: ${
-            err instanceof Error ? err.message : "unknown error"
-          }`,
-        );
+        logFailure(`event emit failed: ${describeError(err)}`);
       });
 
     return critique;

@@ -1,6 +1,7 @@
 import { Elysia } from "elysia";
 
 import { getAiConfig } from "lib/config/ai.config";
+import describeError from "lib/logging/describeError";
 import { clientIp } from "lib/routes/clientIp";
 import {
   errorBody,
@@ -64,9 +65,6 @@ const logFailure = (reason: string): void => {
   // biome-ignore lint/suspicious/noConsole: server-side failure log, no secrets
   console.error(`[generations] ${reason}`);
 };
-
-const errorText = (err: unknown) =>
-  err instanceof Error ? err.message : "unknown error";
 
 /**
  * The client's view of a job: what was asked, where it is, and the code or a
@@ -167,7 +165,7 @@ export const createGenerationsRoute = (deps: GenerationsDeps) => {
         set.status = 202;
         return { job: toPublicJob(result.job) };
       } catch (err) {
-        logFailure(`enqueue failed: ${errorText(err)}`);
+        logFailure(`enqueue failed: ${describeError(err)}`);
         set.status = 503;
         return errorBody("unavailable");
       }
@@ -182,7 +180,7 @@ export const createGenerationsRoute = (deps: GenerationsDeps) => {
         const jobs = await deps.store.listForUser(userId, LIST_LIMIT);
         return { jobs: jobs.map(toPublicJob) };
       } catch (err) {
-        logFailure(`list failed: ${errorText(err)}`);
+        logFailure(`list failed: ${describeError(err)}`);
         set.status = 503;
         return errorBody("unavailable");
       }
@@ -205,7 +203,7 @@ export const createGenerationsRoute = (deps: GenerationsDeps) => {
         }
         return { job: toPublicJob(job) };
       } catch (err) {
-        logFailure(`read failed: ${errorText(err)}`);
+        logFailure(`read failed: ${describeError(err)}`);
         set.status = 503;
         return errorBody("unavailable");
       }
@@ -228,7 +226,7 @@ export const createGenerationsRoute = (deps: GenerationsDeps) => {
         set.status = 204;
         return undefined;
       } catch (err) {
-        logFailure(`dismiss failed: ${errorText(err)}`);
+        logFailure(`dismiss failed: ${describeError(err)}`);
         set.status = 503;
         return errorBody("unavailable");
       }

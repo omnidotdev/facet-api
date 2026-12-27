@@ -9,7 +9,6 @@ import { useDisableIntrospection } from "@graphql-yoga/plugin-disable-introspect
 import { trace } from "@opentelemetry/api";
 import { sql } from "drizzle-orm";
 import { Elysia } from "elysia";
-import { rateLimit } from "elysia-rate-limit";
 import { schema } from "generated/graphql/schema.executable";
 import { useGrafast } from "grafast/envelop";
 import webhooks from "webhooks";
@@ -38,13 +37,16 @@ import { createRateLimiter } from "lib/cost/rateLimit";
 import { createDrizzleSpendBreaker } from "lib/cost/spendBreaker.drizzle";
 import { dbPool, pgPool } from "lib/db";
 import ensureDatabase from "lib/db/ensureDatabase";
+import errorHandler from "lib/errors/errorHandler";
 import createGraphqlContext from "lib/graphql/createGraphqlContext";
 import { armorPlugin, createAuthenticationPlugin } from "lib/graphql/plugins";
 import { createGenerationJobStore } from "lib/jobs/generationJobStore";
 import { createGenerationWorker } from "lib/jobs/generationWorker";
 import { createUserTokenHandoff } from "lib/jobs/userTokenHandoff";
+import describeError from "lib/logging/describeError";
 import { createPlatformConsentClient } from "lib/platform/consentClient";
 import { billing, events } from "lib/providers";
+import { refundingRateLimit } from "lib/rateLimit/refundingRateLimit";
 import { createCapabilitiesRoute } from "lib/routes/capabilities";
 import { rateLimitKey } from "lib/routes/clientIp";
 import { createConsentRoute } from "lib/routes/consent";
@@ -70,9 +72,8 @@ const commit = (() => {
 try {
   await ensureDatabase();
 } catch (err) {
-  const reason = err instanceof Error ? err.message : "unknown";
   console.warn(
-    `[startup] database unavailable, DB-backed features disabled: ${reason}`,
+    `[startup] database unavailable, DB-backed features disabled: ${describeError(err)}`,
   );
 }
 
@@ -204,6 +205,8 @@ const app = new Elysia({
     },
   }),
 })
+  // generic answer to unexpected errors, ahead of the rate limiter and routes
+  .use(errorHandler)
   // security headers
   .onAfterHandle(({ set }) => {
     set.headers["X-Content-Type-Options"] = "nosniff";
@@ -219,7 +222,7 @@ const app = new Elysia({
   )
   // rate limiting
   .use(
-    rateLimit({
+    refundingRateLimit({
       max: 100,
       duration: 60_000,
       // the real client address, not the ingress's (see rateLimitKey)

@@ -53,7 +53,7 @@ interface OrganizationContext {
  */
 const organizationMiddleware = new Elysia({
   name: "organization-middleware",
-}).derive({ as: "scoped" }, async ({ params, set, store }) => {
+}).derive({ as: "scoped" }, async ({ params, status, store }) => {
   const { orgSlug } = params as { orgSlug?: string };
 
   // skip if not an org-scoped route
@@ -77,15 +77,13 @@ const organizationMiddleware = new Elysia({
   ).session;
 
   if (!session?.user) {
-    set.status = 401;
-    throw new Error("Unauthorized - no session");
+    throw status(401, "Unauthorized - no session");
   }
 
   // Find organization from JWT claims
   const orgClaim = session.organizations?.find((o) => o.slug === orgSlug);
   if (!orgClaim) {
-    set.status = 403;
-    throw new Error("Not a member of this organization");
+    throw status(403, "Not a member of this organization");
   }
 
   // Coarse org-entry gate: confirm membership via the authz provider as
@@ -99,8 +97,7 @@ const organizationMiddleware = new Elysia({
   );
 
   if (!canAccess) {
-    set.status = 403;
-    throw new Error("Access denied to organization");
+    throw status(403, "Access denied to organization");
   }
 
   // Return context for downstream handlers

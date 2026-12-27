@@ -3,6 +3,7 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 import { Elysia, t } from "elysia";
 
 import { BILLING_WEBHOOK_SECRET } from "lib/config/env.config";
+import describeError from "lib/logging/describeError";
 import { billing } from "lib/providers";
 
 interface BillingWebhookPayload {
@@ -94,7 +95,7 @@ const billingWebhook = new Elysia().post(
       set.status = 200;
       return { received: true };
     } catch (err) {
-      console.error("Error processing billing webhook:", err);
+      console.error("Error processing billing webhook:", describeError(err));
       set.status = 500;
       return { error: "Internal Server Error" };
     }

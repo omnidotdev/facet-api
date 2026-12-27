@@ -21,7 +21,7 @@ import { Elysia, t } from "elysia";
 import { AUTH_WEBHOOK_SECRET } from "lib/config/env.config";
 import { dbPool } from "lib/db";
 import { generationJobTable, userTable } from "lib/db/schema";
-import { describeError } from "lib/logging/describeError";
+import describeError from "lib/logging/describeError";
 
 interface OrganizationDeletedPayload {
   eventType: "organization.deleted";
